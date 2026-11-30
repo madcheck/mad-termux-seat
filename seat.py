@@ -60,7 +60,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -999,6 +999,7 @@ textarea{min-height:170px;font-size:13px}
 <div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
 <div class="sub" id="seatline">loading&hellip;</div>
 <span class="stamp">Witness-anchored &middot; no verdict for sale</span>
+<div class="sub">MAD SEAT v__VERSION__ &middot; <span id="tabtest">tab self-test: wiring&hellip;</span></div>
 </header>
 <div class="hazard"></div>
 <nav>
@@ -1087,14 +1088,27 @@ async function api(path, body) {
   }
 }
 function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("nav button").forEach(x => x.classList.remove("on"));
+function switchTab(name) {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
   document.querySelectorAll(".panel").forEach(x => x.classList.remove("on"));
-  b.classList.add("on");
-  document.getElementById("p-" + b.dataset.tab).classList.add("on");
-  if (b.dataset.tab === "tasks") loadTasks();
-  if (b.dataset.tab === "camera") loadCam();
-});
+  const p = document.getElementById("p-" + name);
+  if (p) p.classList.add("on");
+  if (name === "tasks") loadTasks();
+  if (name === "camera") loadCam();
+}
+function scrollToId(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  try { el.scrollIntoView({behavior: "smooth"}); return; } catch (e) {}
+  try { el.scrollIntoView(); return; } catch (e) {}
+  window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset - 70);
+}
+async function registerSeat() {
+  show("reg-out", "registering — the chain takes up to a minute, keep this open…");
+  const r = await api("/api/register", {});
+  show("reg-out", r.out);
+  loadStatus();
+}
 let STATUS = null;
 async function loadCam() {
   const el = document.getElementById("cam-state");
@@ -1131,12 +1145,6 @@ async function loadStatus() {
     nc.innerHTML = "<b>NEXT STEP — finish the birth</b><br>" +
       "<span class='kv'>This seat has gas and no identity yet. One tap registers it on chain, from this phone.</span>" +
       "<p><button class='act' id='reg-go'>REGISTER THIS SEAT</button></p><pre id='reg-out' style='display:none'></pre>";
-    document.getElementById("reg-go").onclick = async () => {
-      show("reg-out", "registering — the chain takes up to a minute, keep this open…");
-      const r = await api("/api/register", {});
-      show("reg-out", r.out);
-      loadStatus();
-    };
   }
   const d = await api("/api/daily");
   document.getElementById("daily-out").textContent =
@@ -1157,58 +1165,92 @@ async function loadTasks() {
     div.querySelector("h3").textContent = r.title || r.task_id;
     div.querySelector(".kv").textContent = meta;
     const btn = document.createElement("button");
-    btn.className = "ghost"; btn.textContent = "WORK IT IN VIBE";
-    btn.onclick = () => {
-      document.getElementById("vibe-code").value =
-        "# TASK " + r.task_id + " — " + (r.title || "") + "\n# Do the work. Print the result. The desk grades from source.\n";
-      document.querySelector("nav button[data-tab='vibe']").click();
-    };
+    btn.className = "ghost work-btn"; btn.textContent = "WORK IT IN VIBE";
+    btn.dataset.seed = "# TASK " + r.task_id + " — " + (r.title || "") + "\n# Do the work. Print the result. The desk grades from source.\n";
     div.appendChild(btn);
     box.appendChild(div);
   });
 }
-document.getElementById("task-refresh").onclick = loadTasks;
-document.querySelectorAll(".app").forEach(a => a.onclick = () => {
-  if (a.dataset.tab) { document.querySelector("nav button[data-tab='" + a.dataset.tab + "']").click(); return; }
-  const el = document.getElementById(a.dataset.go);
-  if (el) el.scrollIntoView({behavior: "smooth"});
-});
-document.getElementById("wall-go").onclick = async () => {
+let WIRED = false;
+function wireUI() {
+  if (WIRED) return;
+  WIRED = true;
+  try {
+    document.addEventListener("click", (ev) => {
+      const t = ev.target;
+      const hit = (sel) => (t && t.closest) ? t.closest(sel) : null;
+      const nav = hit("nav button");
+      if (nav) { switchTab(nav.dataset.tab); return; }
+      const app = hit(".app");
+      if (app) {
+        if (app.dataset.tab) switchTab(app.dataset.tab);
+        else if (app.dataset.go) scrollToId(app.dataset.go);
+        return;
+      }
+      const chip = hit(".chip");
+      if (chip) {
+        document.getElementById("term-cmd").value = chip.dataset.cmd;
+        document.getElementById("term-go").click();
+        return;
+      }
+      if (hit("#reg-go")) { registerSeat(); return; }
+      const work = hit(".work-btn");
+      if (work) {
+        document.getElementById("vibe-code").value = work.dataset.seed || "";
+        switchTab("vibe");
+        return;
+      }
+    });
+  } catch (e) {
+    const tt = document.getElementById("tabtest");
+    if (tt) tt.textContent = "tabs FAILED to wire (" + e.message + ") — reload the page; if it persists, restart the UI from Termux";
+    return;
+  }
+  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("click", fn); };
+  on("task-refresh", () => loadTasks());
+  on("wall-go", async () => {
   const s = document.getElementById("wall-in").value.trim();
   if (!s) return;
   show("wall-out", "knocking on every door…");
   const r = await api("/api/wall", {site: s});
   show("wall-out", r.out);
-};
-document.getElementById("chk-go").onclick = async () => {
+  });
+  on("chk-go", async () => {
   const id = document.getElementById("chk-id").value.trim();
   if (!id) return;
   show("chk-out", "checking…");
   const r = await api("/api/check", {agentId: id});
   show("chk-out", r.out);
-};
-document.getElementById("vibe-go").onclick = async () => {
+  });
+  on("vibe-go", async () => {
   show("vibe-out", "running…");
   const r = await api("/api/vibe/run", {code: document.getElementById("vibe-code").value});
   show("vibe-out", (r.out || "") + (r.err ? "\n[stderr]\n" + r.err : "") + "\n[exit " + r.rc + "]");
-};
-document.getElementById("cam-go").onclick = async () => {
+  });
+  on("cam-go", async () => {
   show("cam-out", "opening camera — the lens can take up to a minute…");
   const r = await api("/api/camera", {});
   show("cam-out", r.error ? r.error : r.out);
   loadStatus();
-};
-document.getElementById("term-go").onclick = async () => {
+  });
+  on("term-go", async () => {
   const c = document.getElementById("term-cmd").value;
   if (!c) return;
   show("term-out", "$ " + c + "\nrunning…");
   const r = await api("/api/term", {cmd: c});
   show("term-out", "$ " + c + "\n" + r.out + "\n[exit " + r.rc + "]");
-};
-document.querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
-  document.getElementById("term-cmd").value = ch.dataset.cmd;
-  document.getElementById("term-go").click();
-});
+  });
+  on("ask-go", async () => {
+    const q = document.getElementById("ask-in").value;
+    const r = await api("/api/ask", {q});
+    document.getElementById("ask-out").textContent = r.out;
+  });
+  const tt = document.getElementById("tabtest");
+  if (tt) tt.textContent = "tabs wired OK";
+}
+wireUI();
+if (document.readyState === "loading")
+  document.addEventListener("DOMContentLoaded", wireUI);
 loadStatus();
 async function pulse(){
   try{
@@ -1221,11 +1263,6 @@ async function pulse(){
   }catch(e){}
 }
 pulse(); setInterval(pulse, 30000);
-document.getElementById("ask-go").onclick = async () => {
-  const q = document.getElementById("ask-in").value;
-  const r = await api("/api/ask", {q});
-  document.getElementById("ask-out").textContent = r.out;
-};
 </script>
 """
 
@@ -1616,11 +1653,13 @@ def cmd_ui():
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json"):
+        def _send(self, code, body, ctype="application/json", headers=None):
             b = body.encode() if isinstance(body, str) else body
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(b)
 
@@ -1644,9 +1683,11 @@ def cmd_ui():
                               "seat.py ui printed"}))
             if p == "/":
                 html = UI_HTML.replace("__TOKEN__", token).replace(
+                    "__VERSION__", VERSION).replace(
                     "python3 seat.py",
                     "python3 " + os.path.abspath(__file__))
-                return self._send(200, html, "text/html; charset=utf-8")
+                return self._send(200, html, "text/html; charset=utf-8",
+                                  {"Cache-Control": "no-store"})
             if p == "/api/digest":
                 return self._send(200, json.dumps(
                     {"text": digest_text(mark=False)}))
@@ -1718,14 +1759,49 @@ def cmd_ui():
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
             return self._send(404, json.dumps({"error": "no such door"}))
 
+    # Stale-server guard: whatever already answers on the UI port serves
+    # its page from memory — the file on disk can be brand new while the
+    # page in the browser is the old version's. Probe it and name its
+    # version before deciding anything; never reuse a server silently.
+    import http.client
+    probe = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", UI_PORT, timeout=5)
+        conn.request("GET", "/api/status",
+                     headers={"X-Seat-Token": token})
+        resp = conn.getresponse()
+        probe = json.loads(resp.read() or b"{}")
+        conn.close()
+    except Exception:
+        probe = None
+    if isinstance(probe, dict) and probe.get("seat_id"):
+        if probe.get("version") == VERSION:
+            print("the seat UI (v%s) is already running on this phone — "
+                  "open http://127.0.0.1:%d/?t=%s in the browser. This "
+                  "second start exits; nothing is broken."
+                  % (VERSION, UI_PORT, token))
+            return 0
+        print("STOP — an OLD seat UI (v%s) is still running on port %d "
+              "and serving its old page from memory. This v%s start will "
+              "not replace it, and the old page is what the browser gets."
+              % (probe.get("version") or "?", UI_PORT, VERSION))
+        print("Next step, in Termux:")
+        print("  1. find it:      pgrep -af \"seat.py ui\"")
+        print("  2. stop it:      kill <the PID from step 1>")
+        print("  3. start fresh:  mad-seat ui")
+        print("Then open the link the fresh start prints.")
+        return 1
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
     except OSError:
-        print("the seat UI is already running on this phone — open "
-              "http://127.0.0.1:%d/ (the token link is in that session's "
-              "first print). This second start exits; nothing is broken."
+        print("port %d is already taken, and whatever holds it did not "
+              "answer as this seat — the UI cannot start until it stops."
               % UI_PORT)
-        return 0
+        print("Next step, in Termux:")
+        print("  1. find it:      pgrep -af \"seat.py ui\"")
+        print("  2. stop it:      kill <the PID from step 1>")
+        print("  3. start fresh:  mad-seat ui")
+        return 1
     url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
     print("MAD SEAT UI — open on this phone:")
     print("  %s" % url)
