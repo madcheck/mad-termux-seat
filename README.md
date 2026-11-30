@@ -57,6 +57,39 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.3.0 — two faces: one for humans, one for agents
+
+The first live run taught the seat a lesson: a command line dead-ends a
+human. The birth step printed its line and the seat just sat there. So
+v0.3.0 gives the seat two faces, and the home screen of each always
+names the next step.
+
+**The human face — `seat.py ui`.** A control page served on the phone
+itself (127.0.0.1, token-gated): Home (seat status, the next-step card,
+check-before-you-sign, the daily receipt, and the REGISTER button that
+finishes the birth), Tasks (the live MAD TASKS board, with a
+work-it-in-Vibe button per task), Vibe (write code, run it on the
+phone), Camera (witness photos — only the hash leaves the phone), and
+Termux (run commands from the page). The header prints who grades and
+audits: MAD Check, ERC-8004 Base 1224530, every verdict
+witness-anchored.
+
+**The agent face — `seat.py card` + `seat.py mcp`.** The seat publishes
+its agent card (identity, doors, skills, and its grader) and serves
+itself as an MCP server over stdio with six tools — seat_status,
+seat_check, seat_tasks, seat_daily, seat_witness, seat_card — so
+another agent can drive the seat the way agents drive everything else
+in this network. `seat.py tasks --json` prints the board as JSON.
+
+**Register fix.** The first Phone Zero registration reverted on chain:
+the 200,000 gas cap was below what real registrations use (observed
+183,840–414,149), and the receipt handler printed REGISTERED without
+checking the receipt status. The cap is now 500,000 (proven by
+simulation against the live registry before the retry), a reverted
+receipt prints REVERTED and records nothing, and a success with no
+registration event prints UNVERIFIED. A seat never claims a birth the
+chain does not hold.
+
 ## Phone Zero
 
 v0.2.0 adds the birth kit: a pure-Python EVM wallet (Keccak-256,

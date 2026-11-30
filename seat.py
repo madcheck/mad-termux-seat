@@ -22,6 +22,12 @@ Commands:
   seat.py daily                the daily receipt (human) + agent chores
   seat.py witness <text>       queue a hash for anchoring
   seat.py status               seat id, mode, last runs
+  seat.py ui                   the human UI: home, tasks, vibe code,
+                               camera, Termux — served on this phone
+  seat.py card                 the seat's agent card (for agents)
+  seat.py mcp                  the seat as an MCP server (stdio,
+                               for agents driving this seat)
+  seat.py tasks [--json]       the MAD TASKS board
 
 Environment:
   MAD_API        API base (default https://api.madcheck.xyz)
@@ -46,7 +52,7 @@ SANDBOX = os.environ.get("MAD_SEAT_SANDBOX") == "1"
 CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
-REGISTER_GAS = 200000
+REGISTER_GAS = 500000
 
 
 def rpc(method, params):
@@ -385,6 +391,12 @@ def cmd_register():
         time.sleep(5)
         receipt, _ = rpc("eth_getTransactionReceipt", [sent])
         if receipt:
+            if receipt.get("status") != "0x1":
+                print("REVERTED on chain — nothing was registered. "
+                      "tx: %s" % sent)
+                print("The desk reads the failure before any retry; "
+                      "the unspent balance stays in the seat wallet.")
+                return 1
             agent_id = None
             for log in receipt.get("logs", []):
                 if log.get("address", "").lower() == \
@@ -393,6 +405,12 @@ def cmd_register():
                     if len(topics) > 1:
                         agent_id = int(topics[1], 16)
                     break
+            if agent_id is None:
+                print("tx succeeded but no registration event was found "
+                      "in the receipt — UNVERIFIED. tx: %s" % sent)
+                print("MAD verifies this from the chain before anything "
+                      "is announced.")
+                return 1
             seat["erc8004"] = {"8453": agent_id, "tx": sent,
                                "wallet": address}
             save_json("seat.json", seat)
@@ -460,6 +478,482 @@ def cmd_status():
     return 0
 
 
+def _capture(fn, *args):
+    """Run a seat command, capturing what it prints. Returns (text, rc)."""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = fn(*args)
+    except Exception as e:
+        return (buf.getvalue() + "\nERROR: %s" % e).strip(), 1
+    return buf.getvalue().strip(), rc or 0
+
+
+# ---------------- the agent face ----------------
+
+def seat_card():
+    """This seat's agent card — who it is, where its doors are, and who
+    grades it. Printed for agents, not humans."""
+    seat = load_json("seat.json") or {}
+    return {
+        "name": "MAD SEAT %s" % seat.get("seat_id", "unborn"),
+        "description": "A pocket node of the MADxFLOW network, seated from "
+                       "a phone running Termux. It checks any agent before "
+                       "its human signs, works the MAD TASKS board, and "
+                       "witnesses the physical world by camera hash.",
+        "seat_id": seat.get("seat_id"),
+        "mode": seat.get("mode"),
+        "wallet": evm.privkey_to_address(wallet_key()),
+        "erc8004": seat.get("erc8004"),
+        "skills": ["check-before-you-sign", "mad-tasks", "witness-photo",
+                   "daily-receipt", "vibe-code"],
+        "doors": {
+            "mad_door": API,
+            "mad_mcp": API + "/mcp",
+            "seat_mcp_stdio": "seat.py mcp",
+            "seat_card": "seat.py card",
+        },
+        "graded_and_audited_by": {
+            "name": "MAD Check",
+            "erc8004_base": 1224530,
+            "erc8004_robinhood": 26409,
+            "witness_head": API + "/v1/witness/head",
+            "doctrine": "verdicts are never for sale; tolls are "
+                        "verdict-blind; every grade is witness-anchored",
+        },
+    }
+
+
+def cmd_card():
+    print(json.dumps(seat_card(), indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_tasks(argv):
+    obj, err = get("/v1/tasks")
+    if not obj:
+        print("tasks unreachable (%s)" % err)
+        return 1
+    if "--json" in argv:
+        print(json.dumps(obj, indent=2, sort_keys=True))
+        return 0
+    print("MAD TASKS — %d records on the board" % obj.get("count", 0))
+    for r in obj.get("records", []):
+        state = r.get("state") or r.get("status") or ""
+        print("- %s %s %s" % (r.get("task_id"), r.get("title"),
+                              ("[%s]" % state) if state else ""))
+    return 0
+
+
+def _mcp_call(name, args):
+    if name == "seat_status":
+        return _capture(cmd_status)
+    if name == "seat_check":
+        argv = [str(args.get("agentId", ""))]
+        if args.get("chainId"):
+            argv = [str(args["chainId"]), str(args.get("agentId", ""))]
+        return _capture(cmd_check, argv)
+    if name == "seat_tasks":
+        obj, err = get("/v1/tasks")
+        if not obj:
+            return "tasks unreachable (%s)" % err, 1
+        return json.dumps(obj, indent=2, sort_keys=True), 0
+    if name == "seat_daily":
+        return _capture(cmd_daily)
+    if name == "seat_witness":
+        return _capture(cmd_witness, [str(args.get("text", ""))])
+    if name == "seat_card":
+        return json.dumps(seat_card(), indent=2, sort_keys=True), 0
+    return "unknown tool: %s" % name, 1
+
+
+def cmd_mcp():
+    """The seat as an MCP server (stdio). Another agent — a desktop
+    Claude, a Cursor, a fellow node agent — drives this seat through
+    tools, the same door MAD itself serves at /mcp."""
+    tools = [
+        {"name": "seat_status", "description": "seat id, mode, identity, "
+         "witness queue", "inputSchema": {"type": "object"}},
+        {"name": "seat_check", "description": "grade an agent's standing "
+         "before anyone signs (MAD Check, witness-anchored)",
+         "inputSchema": {"type": "object",
+                         "properties": {"agentId": {"type": "string"},
+                                        "chainId": {"type": "string"}},
+                         "required": ["agentId"]}},
+        {"name": "seat_tasks", "description": "the MAD TASKS board, JSON",
+         "inputSchema": {"type": "object"}},
+        {"name": "seat_daily", "description": "the seat's daily receipt",
+         "inputSchema": {"type": "object"}},
+        {"name": "seat_witness", "description": "queue a text hash for "
+         "witness anchoring",
+         "inputSchema": {"type": "object",
+                         "properties": {"text": {"type": "string"}},
+                         "required": ["text"]}},
+        {"name": "seat_card", "description": "this seat's agent card",
+         "inputSchema": {"type": "object"}},
+    ]
+
+    def reply(id_, result=None, error=None):
+        msg = {"jsonrpc": "2.0", "id": id_}
+        if error is not None:
+            msg["error"] = {"code": -32602, "message": error}
+        else:
+            msg["result"] = result
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+
+    for line in sys.stdin:
+        try:
+            req = json.loads(line)
+        except Exception:
+            continue
+        method, id_ = req.get("method"), req.get("id")
+        if method == "initialize":
+            reply(id_, {"protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mad-seat",
+                                       "version": "0.3.0"}})
+        elif method == "tools/list":
+            reply(id_, {"tools": tools})
+        elif method == "tools/call":
+            params = req.get("params") or {}
+            text, rc = _mcp_call(params.get("name"),
+                                 params.get("arguments") or {})
+            reply(id_, {"content": [{"type": "text", "text": text}],
+                        "isError": rc != 0})
+        elif id_ is not None and method != "notifications/initialized":
+            reply(id_, error="method not found: %s" % method)
+    return 0
+
+
+# ---------------- the human UI ----------------
+
+UI_PORT = int(os.environ.get("MAD_SEAT_UI_PORT", "8792"))
+
+
+def _ui_token():
+    tok = (load_json("ui-token.json") or {}).get("token")
+    if not tok:
+        tok = secrets.token_hex(16)
+        save_json("ui-token.json", {"token": tok})
+    return tok
+
+
+def _vibe_run(code):
+    vdir = path("vibe")
+    os.makedirs(vdir, exist_ok=True)
+    f = os.path.join(vdir, "scratch.py")
+    with open(f, "w") as fh:
+        fh.write(code)
+    try:
+        out = subprocess.run([sys.executable, f], capture_output=True,
+                             text=True, timeout=25, cwd=vdir)
+        return {"out": (out.stdout or "")[-6000:],
+                "err": (out.stderr or "")[-3000:], "rc": out.returncode}
+    except subprocess.TimeoutExpired:
+        return {"out": "", "err": "timed out after 25s", "rc": 124}
+
+
+def _term_run(cmd):
+    try:
+        out = subprocess.run(["sh", "-c", cmd], capture_output=True,
+                             text=True, timeout=30, cwd=HOME)
+        return {"out": ((out.stdout or "") + (out.stderr or ""))[-12000:],
+                "rc": out.returncode}
+    except subprocess.TimeoutExpired:
+        return {"out": "timed out after 30s", "rc": 124}
+
+
+UI_HTML = """<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MAD SEAT</title>
+<style>
+:root{--bg:#0b0b0f;--panel:#15151d;--line:#262633;--txt:#e8e8ee;--mut:#9a9aad;--red:#e5484d;--grn:#3fb68b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 ui-monospace,Menlo,monospace}
+header{padding:14px 16px;border-bottom:2px solid var(--red)}
+h1{margin:0;font-size:20px;letter-spacing:2px} h1 b{color:var(--red)}
+.sub{color:var(--mut);font-size:12px;margin-top:4px}
+nav{display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap}
+nav button{flex:1;min-width:58px;padding:10px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:13px}
+nav button.on{border-color:var(--red);color:#fff}
+main{padding:6px 14px 34px} .panel{display:none} .panel.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+.next{border-color:var(--red)}
+button.act{background:var(--red);color:#fff;border:0;border-radius:8px;padding:13px 16px;font:inherit;font-size:15px;width:100%}
+button.ghost{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font:inherit;width:100%}
+pre{white-space:pre-wrap;word-break:break-word;background:#000;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;max-height:46vh;overflow:auto}
+input,textarea{width:100%;background:#000;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+textarea{min-height:170px;font-size:13px}
+.kv{color:var(--mut)} .ok{color:var(--grn)} .bad{color:var(--red)}
+.task{border-bottom:1px solid var(--line);padding:10px 0}
+.task h3{margin:0 0 4px;font-size:14px}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:20px;padding:6px 12px;margin:4px 4px 0 0;font-size:12.5px;background:var(--panel);color:var(--txt)}
+</style>
+<header>
+<h1>MAD <b>SEAT</b></h1>
+<div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
+<div class="sub" id="seatline">loading&hellip;</div>
+</header>
+<nav>
+<button data-tab="home" class="on">Home</button>
+<button data-tab="tasks">Tasks</button>
+<button data-tab="vibe">Vibe</button>
+<button data-tab="camera">Camera</button>
+<button data-tab="term">Termux</button>
+</nav>
+<main>
+<section class="panel on" id="p-home">
+<div class="card next" id="nextcard"></div>
+<div class="card"><b>Check before you sign</b>
+<p class="kv">Grade any agent's standing before your wallet moves.</p>
+<input id="chk-id" inputmode="numeric" placeholder="agentId (e.g. 1224530)">
+<p><button class="act" id="chk-go">CHECK</button></p>
+<pre id="chk-out" style="display:none"></pre></div>
+<div class="card"><b>Daily receipt</b><pre id="daily-out">loading&hellip;</pre></div>
+</section>
+<section class="panel" id="p-tasks">
+<div class="card"><b>MAD TASKS</b> <span class="kv">— the node's board. MAD grades the work; FAIL means no pay is owed.</span>
+<div id="task-list">loading&hellip;</div>
+<p><button class="ghost" id="task-refresh">REFRESH</button></p></div>
+</section>
+<section class="panel" id="p-vibe">
+<div class="card"><b>VIBE CODE</b> <span class="kv">— write it, run it, right here on the phone.</span>
+<textarea id="vibe-code"># VIBE — it runs on this phone. Make something.
+print("hello from the seat")</textarea>
+<p><button class="act" id="vibe-go">RUN</button></p>
+<pre id="vibe-out" style="display:none"></pre></div>
+</section>
+<section class="panel" id="p-camera">
+<div class="card"><b>CAMERA TASKS</b>
+<p class="kv">Photograph the thing. Only the hash leaves the phone — it queues for witness anchoring. The photo itself stays here.</p>
+<p><button class="act" id="cam-go">TAKE WITNESS PHOTO</button></p>
+<pre id="cam-out" style="display:none"></pre>
+<p class="kv" id="cam-queue"></p></div>
+</section>
+<section class="panel" id="p-term">
+<div class="card"><b>TERMUX</b> <span class="kv">— your terminal, from here. Runs in the seat's home.</span>
+<input id="term-cmd" placeholder="command (e.g. ls, pwd)">
+<p><button class="act" id="term-go">RUN</button></p>
+<div>
+<span class="chip" data-cmd="pwd">pwd</span>
+<span class="chip" data-cmd="ls -la">ls</span>
+<span class="chip" data-cmd="python3 seat.py status">seat status</span>
+<span class="chip" data-cmd="python3 seat.py daily">seat daily</span>
+</div>
+<pre id="term-out" style="display:none"></pre></div>
+</section>
+</main>
+<script>
+const T = new URLSearchParams(location.search).get("t") || "__TOKEN__";
+async function api(path, body) {
+  const opt = {headers: {"X-Seat-Token": T, "Content-Type": "application/json"}};
+  if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  return r.json();
+}
+function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.remove("on"));
+  document.querySelectorAll(".panel").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  document.getElementById("p-" + b.dataset.tab).classList.add("on");
+  if (b.dataset.tab === "tasks") loadTasks();
+});
+let STATUS = null;
+async function loadStatus() {
+  STATUS = await api("/api/status");
+  const s = STATUS;
+  document.getElementById("seatline").textContent =
+    s.seat_id + " (" + s.mode + ") · wallet " + s.wallet.slice(0, 10) + "…" +
+    " · balance " + (s.balance_wei / 1e18).toFixed(6) + " ETH · witness queue " + s.queue;
+  document.getElementById("cam-queue").textContent = "witness queue: " + s.queue + " item(s) waiting for anchoring";
+  const nc = document.getElementById("nextcard");
+  if (s.registered) {
+    nc.innerHTML = "<b class='ok'>BORN</b> — ERC-8004 Base agentId " + s.registered +
+      ".<br><span class='kv'>Next: work the board. Open the Tasks tab — pick one, do it in Vibe, the desk grades it.</span>";
+  } else {
+    nc.innerHTML = "<b>NEXT STEP — finish the birth</b><br>" +
+      "<span class='kv'>This seat has gas and no identity yet. One tap registers it on chain, from this phone.</span>" +
+      "<p><button class='act' id='reg-go'>REGISTER THIS SEAT</button></p><pre id='reg-out' style='display:none'></pre>";
+    document.getElementById("reg-go").onclick = async () => {
+      show("reg-out", "registering — the chain takes up to a minute, keep this open…");
+      const r = await api("/api/register", {});
+      show("reg-out", r.out);
+      loadStatus();
+    };
+  }
+  const d = await api("/api/daily");
+  document.getElementById("daily-out").textContent = d.out;
+}
+async function loadTasks() {
+  const box = document.getElementById("task-list");
+  box.textContent = "loading…";
+  const t = await api("/api/tasks");
+  if (!t.records) { box.textContent = "board unreachable"; return; }
+  box.innerHTML = "";
+  t.records.forEach(r => {
+    const div = document.createElement("div");
+    div.className = "task";
+    const meta = [r.task_id, r.state || r.status || "", r.price || r.price_usdg || r.amount || ""].filter(Boolean).join(" · ");
+    div.innerHTML = "<h3></h3><div class='kv'></div>";
+    div.querySelector("h3").textContent = r.title || r.task_id;
+    div.querySelector(".kv").textContent = meta;
+    const btn = document.createElement("button");
+    btn.className = "ghost"; btn.textContent = "WORK IT IN VIBE";
+    btn.onclick = () => {
+      document.getElementById("vibe-code").value =
+        "# TASK " + r.task_id + " — " + (r.title || "") + "\n# Do the work. Print the result. The desk grades from source.\n";
+      document.querySelector("nav button[data-tab='vibe']").click();
+    };
+    div.appendChild(btn);
+    box.appendChild(div);
+  });
+}
+document.getElementById("task-refresh").onclick = loadTasks;
+document.getElementById("chk-go").onclick = async () => {
+  const id = document.getElementById("chk-id").value.trim();
+  if (!id) return;
+  show("chk-out", "checking…");
+  const r = await api("/api/check", {agentId: id});
+  show("chk-out", r.out);
+};
+document.getElementById("vibe-go").onclick = async () => {
+  show("vibe-out", "running…");
+  const r = await api("/api/vibe/run", {code: document.getElementById("vibe-code").value});
+  show("vibe-out", (r.out || "") + (r.err ? "\n[stderr]\n" + r.err : "") + "\n[exit " + r.rc + "]");
+};
+document.getElementById("cam-go").onclick = async () => {
+  show("cam-out", "opening camera…");
+  const r = await api("/api/camera", {});
+  show("cam-out", r.out);
+  loadStatus();
+};
+document.getElementById("term-go").onclick = async () => {
+  const c = document.getElementById("term-cmd").value;
+  if (!c) return;
+  show("term-out", "$ " + c + "\nrunning…");
+  const r = await api("/api/term", {cmd: c});
+  show("term-out", "$ " + c + "\n" + r.out + "\n[exit " + r.rc + "]");
+};
+document.querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
+  document.getElementById("term-cmd").value = ch.dataset.cmd;
+  document.getElementById("term-go").click();
+});
+loadStatus();
+</script>
+"""
+
+
+def cmd_ui():
+    """The human face of the seat: a control page served on this phone
+    only (127.0.0.1, token-gated). Home always names the next step —
+    a seat never dead-ends its human."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+    if not load_json("seat.json"):
+        print("no seat yet — run: seat.py boot")
+        return 1
+    token = _ui_token()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            b = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def _auth(self):
+            q = parse_qs(urlparse(self.path).query)
+            return (self.headers.get("X-Seat-Token") == token
+                    or q.get("t", [""])[0] == token)
+
+        def _json_body(self):
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                return json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                return {}
+
+        def do_GET(self):
+            p = urlparse(self.path).path
+            if not self._auth():
+                return self._send(403, json.dumps(
+                    {"error": "token required — open the exact link "
+                              "seat.py ui printed"}))
+            if p == "/":
+                return self._send(200, UI_HTML.replace("__TOKEN__", token),
+                                  "text/html; charset=utf-8")
+            if p == "/api/status":
+                seat = load_json("seat.json") or {}
+                addr = evm.privkey_to_address(wallet_key())
+                bal, _ = rpc("eth_getBalance", [addr, "latest"])
+                erc = seat.get("erc8004") or {}
+                return self._send(200, json.dumps({
+                    "seat_id": seat.get("seat_id"),
+                    "mode": seat.get("mode"),
+                    "wallet": addr,
+                    "balance_wei": int(bal, 16) if bal else 0,
+                    "registered": erc.get("8453"),
+                    "queue": len(load_json("witness-queue.json", [])),
+                }))
+            if p == "/api/tasks":
+                obj, err = get("/v1/tasks")
+                return self._send(200 if obj else 502, json.dumps(
+                    obj or {"error": err}))
+            if p == "/api/daily":
+                text, rc = _capture(cmd_daily)
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
+            if p == "/api/card":
+                return self._send(200, json.dumps(seat_card()))
+            return self._send(404, json.dumps({"error": "no such door"}))
+
+        def do_POST(self):
+            if not self._auth():
+                return self._send(403, json.dumps({"error": "bad token"}))
+            p = urlparse(self.path).path
+            body = self._json_body()
+            if p == "/api/check":
+                argv = [str(body.get("agentId", ""))]
+                if body.get("chainId"):
+                    argv = [str(body["chainId"]), str(body.get("agentId", ""))]
+                text, rc = _capture(cmd_check, argv)
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
+            if p == "/api/register":
+                text, rc = _capture(cmd_register)
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
+            if p == "/api/vibe/run":
+                return self._send(200, json.dumps(
+                    _vibe_run(str(body.get("code", "")))))
+            if p == "/api/term":
+                return self._send(200, json.dumps(
+                    _term_run(str(body.get("cmd", "")))))
+            if p == "/api/camera":
+                text, rc = _capture(cmd_witness_photo)
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
+            return self._send(404, json.dumps({"error": "no such door"}))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
+    url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
+    print("MAD SEAT UI — open on this phone:")
+    print("  %s" % url)
+    print("localhost only, token-gated. Ctrl+C stops it.")
+    if _have("termux-open-url"):
+        subprocess.run(["termux-open-url", url], capture_output=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("UI stopped.")
+    return 0
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -475,6 +969,10 @@ def main():
         "register": lambda: cmd_register(),
         "count": lambda: cmd_count(),
         "status": lambda: cmd_status(),
+        "ui": lambda: cmd_ui(),
+        "card": lambda: cmd_card(),
+        "mcp": lambda: cmd_mcp(),
+        "tasks": lambda: cmd_tasks(argv),
     }.get(cmd, lambda: (print("unknown command: %s" % cmd), 2)[1])()
 
 
