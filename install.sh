@@ -21,9 +21,9 @@ set -e
 # file that does not match these — checked after placement, before chmod,
 # before boot. These pins are the receipt the install line prints.
 # The payload downloads below are pinned by ref as well as by result: they
-# fetch from commit 5458733…, the tree whose seat.py + evm.py hash to the
+# fetch from commit 9a17cb8…, the tree whose seat.py + evm.py hash to the
 # pins above. When the payload changes, the pins and that ref move together.
-SEAT_PY_SHA256="314aef96475fce8857a479de467e033c4e96da919ab4f09e9240d82db5803c93"
+SEAT_PY_SHA256="2ea71d58470640ec78a3a2558aef0f539487968dd5d57255c3dfceb4a0d61d13"
 EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
 
 verify_pinned() {
@@ -61,9 +61,9 @@ if [ -f seat.py ]; then
   cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/545873300873415960318e037a50e0115c28b354/seat.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9a17cb872e4039ec63fdd13bb2adc44371b5dd1a/seat.py
   curl -sL -o "$SEAT_HOME/evm.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/545873300873415960318e037a50e0115c28b354/evm.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9a17cb872e4039ec63fdd13bb2adc44371b5dd1a/evm.py
 fi
 verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
 verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
