@@ -53,7 +53,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -438,8 +438,10 @@ def cmd_witness_photo():
                          capture_output=True, text=True, timeout=60) \
         if _have("termux-camera-photo") else None
     if cam is None or cam.returncode != 0 or not os.path.exists(photo):
+        detail = ((cam.stderr or "").strip() if cam else "")[:200]
         print("termux-camera-photo unavailable (install the Termux:API "
-              "app + `pkg install termux-api`). Nothing witnessed.")
+              "app + `pkg install termux-api`). Nothing witnessed."
+              + (" The phone said: " + detail if detail else ""))
         return 1
     with open(photo, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
@@ -757,16 +759,18 @@ UI_HTML = """<!doctype html>
 :root{--bg:#0b0b0f;--panel:#15151d;--line:#262633;--txt:#e8e8ee;--mut:#9a9aad;--red:#e5484d;--grn:#3fb68b}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 ui-monospace,Menlo,monospace}
-header{padding:14px 16px;border-bottom:2px solid var(--red)}
-h1{margin:0;font-size:20px;letter-spacing:2px} h1 b{color:var(--red)}
+header{padding:14px 16px 10px}
+h1{margin:0;font-size:22px;letter-spacing:3px} h1 b{color:var(--red)}
 .sub{color:var(--mut);font-size:12px;margin-top:4px}
-nav{display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap}
-nav button{flex:1;min-width:58px;padding:10px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:13px}
-nav button.on{border-color:var(--red);color:#fff}
+.hazard{height:7px;background:repeating-linear-gradient(45deg,var(--red) 0 14px,#0b0b0f 14px 28px)}
+.stamp{display:inline-block;border:2px solid var(--red);color:var(--red);border-radius:4px;padding:2px 8px;font-size:10.5px;letter-spacing:1.5px;transform:rotate(-1.6deg);margin-top:8px;text-transform:uppercase}
+nav{display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--line)}
+nav button{flex:1;min-width:58px;padding:13px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12.5px;text-transform:uppercase;letter-spacing:1px}
+nav button.on{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
 main{padding:6px 14px 34px} .panel{display:none} .panel.on{display:block}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
 .next{border-color:var(--red)}
-button.act{background:var(--red);color:#fff;border:0;border-radius:8px;padding:13px 16px;font:inherit;font-size:15px;width:100%}
+button.act{background:var(--red);color:#fff;border:0;border-radius:8px;padding:13px 16px;font:inherit;font-size:15px;width:100%;box-shadow:0 0 18px rgba(229,72,77,.35);text-transform:uppercase;letter-spacing:1px}
 button.ghost{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font:inherit;width:100%}
 pre{white-space:pre-wrap;word-break:break-word;background:#000;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;max-height:46vh;overflow:auto}
 input,textarea{width:100%;background:#000;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
@@ -780,7 +784,9 @@ textarea{min-height:170px;font-size:13px}
 <h1>MAD <b>SEAT</b></h1>
 <div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
 <div class="sub" id="seatline">loading&hellip;</div>
+<span class="stamp">Witness-anchored &middot; no verdict for sale</span>
 </header>
+<div class="hazard"></div>
 <nav>
 <button data-tab="home" class="on">Home</button>
 <button data-tab="tasks">Tasks</button>
@@ -790,7 +796,7 @@ textarea{min-height:170px;font-size:13px}
 </nav>
 <main>
 <section class="panel on" id="p-home">
-<div class="card next" id="nextcard"></div>
+<div class="card next" id="nextcard"><b>NEXT STEP</b><br><span class="kv">loading the seat&hellip;</span></div>
 <div class="card"><b>Check before you sign</b>
 <p class="kv">Grade any agent's standing before your wallet moves.</p>
 <input id="chk-id" inputmode="numeric" placeholder="agentId (e.g. 1224530)">
@@ -813,6 +819,7 @@ print("hello from the seat")</textarea>
 <section class="panel" id="p-camera">
 <div class="card"><b>CAMERA TASKS</b>
 <p class="kv">Photograph the thing. Only the hash leaves the phone — it queues for witness anchoring. The photo itself stays here.</p>
+<p class="kv" id="cam-state">checking the lens&hellip;</p>
 <p><button class="act" id="cam-go">TAKE WITNESS PHOTO</button></p>
 <pre id="cam-out" style="display:none"></pre>
 <p class="kv" id="cam-queue"></p></div>
@@ -835,8 +842,12 @@ const T = new URLSearchParams(location.search).get("t") || "__TOKEN__";
 async function api(path, body) {
   const opt = {headers: {"X-Seat-Token": T, "Content-Type": "application/json"}};
   if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body); }
-  const r = await fetch(path, opt);
-  return r.json();
+  try {
+    const r = await fetch(path, opt);
+    return await r.json();
+  } catch (e) {
+    return {error: "the seat did not answer (" + e.message + ") — is seat.py ui still running in Termux?"};
+  }
 }
 function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
@@ -845,14 +856,35 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   b.classList.add("on");
   document.getElementById("p-" + b.dataset.tab).classList.add("on");
   if (b.dataset.tab === "tasks") loadTasks();
+  if (b.dataset.tab === "camera") loadCam();
 });
 let STATUS = null;
+async function loadCam() {
+  const el = document.getElementById("cam-state");
+  const c = await api("/api/camera/status");
+  if (c.error) { el.textContent = c.error; return; }
+  if (c.camera) {
+    el.innerHTML = "<span class='ok'>LENS READY</span> — termux-camera-photo answers on this phone." +
+      (c.location ? " Location answers too." : " Location is off — photos still witness, without coordinates.");
+  } else {
+    el.innerHTML = "<span class='bad'>LENS NOT WIRED</span> — the camera needs two pieces: the Termux:API <b>app</b> (free, F-Droid or Play Store — the bridge to the lens) and <span class='kv'>pkg install termux-api</span> in Termux. Install both, then reopen this tab.";
+  }
+}
 async function loadStatus() {
   STATUS = await api("/api/status");
   const s = STATUS;
+  if (s.error) {
+    document.getElementById("seatline").textContent = s.error;
+    document.getElementById("nextcard").innerHTML =
+      "<b class='bad'>THE SEAT DID NOT ANSWER</b><br><span class='kv'>" + s.error + "</span>" +
+      "<p><button class='act' onclick='location.reload()'>RETRY</button></p>";
+    document.getElementById("daily-out").textContent = "unavailable — retry the page";
+    return;
+  }
   document.getElementById("seatline").textContent =
     s.seat_id + " (" + s.mode + ") · wallet " + s.wallet.slice(0, 10) + "…" +
-    " · balance " + (s.balance_wei / 1e18).toFixed(6) + " ETH · witness queue " + s.queue;
+    " · balance " + (s.balance_wei / 1e18).toFixed(6) + " ETH · witness queue " + s.queue +
+    (s.version ? " · v" + s.version : "");
   document.getElementById("cam-queue").textContent = "witness queue: " + s.queue + " item(s) waiting for anchoring";
   const nc = document.getElementById("nextcard");
   if (s.registered) {
@@ -870,7 +902,9 @@ async function loadStatus() {
     };
   }
   const d = await api("/api/daily");
-  document.getElementById("daily-out").textContent = d.out;
+  document.getElementById("daily-out").textContent =
+    d.error ? d.error : (d.out || "no receipt yet");
+  loadCam();
 }
 async function loadTasks() {
   const box = document.getElementById("task-list");
@@ -910,9 +944,9 @@ document.getElementById("vibe-go").onclick = async () => {
   show("vibe-out", (r.out || "") + (r.err ? "\n[stderr]\n" + r.err : "") + "\n[exit " + r.rc + "]");
 };
 document.getElementById("cam-go").onclick = async () => {
-  show("cam-out", "opening camera…");
+  show("cam-out", "opening camera — the lens can take up to a minute…");
   const r = await api("/api/camera", {});
-  show("cam-out", r.out);
+  show("cam-out", r.error ? r.error : r.out);
   loadStatus();
 };
 document.getElementById("term-go").onclick = async () => {
@@ -986,6 +1020,13 @@ def cmd_ui():
                     "wallet": addr,
                     "balance_wei": int(bal, 16) if bal else 0,
                     "registered": erc.get("8453"),
+                    "queue": len(load_json("witness-queue.json", [])),
+                    "version": VERSION,
+                }))
+            if p == "/api/camera/status":
+                return self._send(200, json.dumps({
+                    "camera": _have("termux-camera-photo"),
+                    "location": _have("termux-location"),
                     "queue": len(load_json("witness-queue.json", [])),
                 }))
             if p == "/api/tasks":
