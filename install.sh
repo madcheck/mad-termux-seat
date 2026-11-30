@@ -1,6 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# MAD SEAT installer — one command inside Termux:
-#   curl -sL https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/install.sh | sh
+# MAD SEAT installer — one command inside Termux. The published install
+# line fetches this file by its pinned commit, never by branch, and prints
+# this file's SHA-256 beside the payload hashes below — verify the file
+# against that printed hash before you pipe it to a shell.
 #
 # What it does, in the open (read this file — it is short on purpose):
 #   1. checks this is really Termux
