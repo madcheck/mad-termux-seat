@@ -31,6 +31,9 @@ Commands:
   seat.py status               seat id, mode, last runs
   seat.py ui                   the human UI: home, tasks, vibe code,
                                camera, Termux — served on this phone
+  seat.py serve                the UI server with no browser and no
+                               terminal attached — the receiving end
+                               start-phone.sh (and the app) starts
   seat.py card                 the seat's agent card (for agents)
   seat.py mcp                  the seat as an MCP server (stdio,
                                for agents driving this seat)
@@ -60,7 +63,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -288,6 +291,7 @@ def cmd_boot():
               "fronts the first gas; registration is a witnessed step, "
               "never faked locally.")
     print("VERDICT: %s" % ("SEATED with findings" if fails else "SEATED"))
+    _write_start_phone()
     return 0 if not fails else 1
 
 
@@ -941,6 +945,71 @@ def _ui_token():
     return tok
 
 
+START_PHONE_SH = r"""#!/data/data/com.termux/files/usr/bin/sh
+# MAD SEAT — start the phone without a terminal.
+# Written by seat.py into the seat home; this text lives in seat.py,
+# so it rides the seat.py pin — there is no third pin to drift.
+# The 1-800-AGENT app fires this through Termux's RUN_COMMAND door:
+# it starts the seat UI server if the port is not answering, waits
+# for it, reads the seat token from the seat's own local state, and
+# opens the phone UI in the browser. The user lands on the phone;
+# no terminal ever shows. Idempotent: a second run starts nothing
+# and just opens the link.
+SEAT_HOME="${MAD_SEAT_HOME:-$HOME/mad-seat}"
+PORT="${MAD_SEAT_UI_PORT:-8792}"
+SEAT_PY="$SEAT_HOME/seat.py"
+if [ ! -f "$SEAT_PY" ] && [ -n "$PREFIX" ] && [ -f "$PREFIX/share/mad-seat/seat.py" ]; then
+  SEAT_PY="$PREFIX/share/mad-seat/seat.py"
+fi
+TOKEN_FILE="$SEAT_HOME/ui-token.json"
+LOG="$SEAT_HOME/serve.log"
+
+answering() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; }
+
+if ! answering; then
+  MAD_SEAT_HOME="$SEAT_HOME" nohup python3 "$SEAT_PY" serve >> "$LOG" 2>&1 &
+fi
+
+# wait for the server AND its token (the token is born with the server)
+i=0
+TOKEN=""
+while [ $i -lt 30 ]; do
+  if answering && [ -f "$TOKEN_FILE" ]; then
+    TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' "$TOKEN_FILE" | head -n 1)
+    [ -n "$TOKEN" ] && break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+
+if [ -n "$TOKEN" ]; then
+  termux-open-url "http://127.0.0.1:$PORT/?t=$TOKEN"
+else
+  echo "MAD SEAT: the phone did not answer in 30s — see $LOG" >&2
+  exit 1
+fi
+"""
+
+
+def _write_start_phone():
+    """(Re)write start-phone.sh into the seat home — at boot and at
+    every UI/serve start, so the no-terminal door self-heals if the
+    file is deleted. An identical file is left untouched."""
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        p = path("start-phone.sh")
+        cur = None
+        if os.path.exists(p):
+            with open(p) as f:
+                cur = f.read()
+        if cur != START_PHONE_SH:
+            with open(p, "w") as f:
+                f.write(START_PHONE_SH)
+        os.chmod(p, 0o755)
+    except Exception:
+        pass  # the phone script is a door, never a boot blocker
+
+
 def _vibe_run(code):
     vdir = path("vibe")
     os.makedirs(vdir, exist_ok=True)
@@ -966,6 +1035,97 @@ def _term_run(cmd):
         return {"out": "timed out after 30s", "rc": 124}
 
 
+UI_TABS = ("home", "tasks", "vibe", "camera", "term")
+
+
+def _ui_status():
+    """The /api/status payload, shared by the JSON door and the
+    server-side page render — one source of truth for the seat line."""
+    seat = load_json("seat.json") or {}
+    key = wallet_key(create=False)
+    addr = evm.privkey_to_address(key) if key else None
+    bal, _ = rpc("eth_getBalance", [addr, "latest"]) if addr else (None, None)
+    erc = seat.get("erc8004") or {}
+    return {
+        "seat_id": seat.get("seat_id"),
+        "mode": seat.get("mode"),
+        "wallet": addr,
+        "balance_wei": int(bal, 16) if bal else 0,
+        "registered": erc.get("8453"),
+        "queue": len(load_json("witness-queue.json", [])),
+        "version": VERSION,
+    }
+
+
+def _ui_render(html, tab, st):
+    """Server-rendered tabs + status (v0.7.2): the requested panel is
+    the visible one in the HTML itself, the nav marks it, and the seat
+    line / next step / camera state are printed into the page — so the
+    phone reads true with JavaScript completely dead. Two script
+    architectures (0.7.0 onclick, 0.7.1 delegated listeners) passed
+    every local test and still failed on the founder's handset, so
+    switching no longer depends on any script. The script, when it
+    runs, re-renders the same facts live: an enhancement, never the
+    only road."""
+    import html as _h
+    if tab != "home":
+        html = html.replace('<section class="panel on" id="p-home">',
+                            '<section class="panel" id="p-home">', 1)
+        html = html.replace('<section class="panel" id="p-%s">' % tab,
+                            '<section class="panel on" id="p-%s">' % tab,
+                            1)
+        html = html.replace('class="tab on" data-tab="home"',
+                            'class="tab" data-tab="home"', 1)
+        html = html.replace('class="tab" data-tab="%s"' % tab,
+                            'class="tab on" data-tab="%s"' % tab, 1)
+    if st is None:
+        return html
+    if st.get("wallet"):
+        line = ("%s (%s) · wallet %s… · balance %.6f ETH · witness "
+                "queue %s · v%s" % (st.get("seat_id"), st.get("mode"),
+                                    st["wallet"][:10],
+                                    st.get("balance_wei", 0) / 1e18,
+                                    st.get("queue"), st.get("version")))
+    else:
+        line = ("seat status did not answer — the tabs above still "
+                "work; reload, or run: mad-seat status")
+    html = html.replace('id="seatline">loading&hellip;',
+                        'id="seatline">%s' % _h.escape(line), 1)
+    if st.get("registered"):
+        nc = ("<b class='ok'>BORN</b> — ERC-8004 Base agentId %s."
+              "<br><span class='kv'>Next: work the board. Open the "
+              "Tasks tab — pick one, do it in Vibe, the desk grades "
+              "it.</span>" % st["registered"])
+    else:
+        nc = ("<b>NEXT STEP — finish the birth</b><br>"
+              "<span class='kv'>This seat has gas and no identity yet. "
+              "One tap registers it on chain, from this phone.</span>"
+              "<p><button class='act' id='reg-go'>REGISTER THIS SEAT"
+              "</button></p><pre id='reg-out' style='display:none'>"
+              "</pre><p class='kv'>Button needs the seat's scripts — "
+              "the same step from Termux: mad-seat register</p>")
+    html = html.replace(
+        '<div class="card next" id="nextcard"><b>NEXT STEP</b><br>'
+        '<span class="kv">loading the seat&hellip;</span></div>',
+        '<div class="card next" id="nextcard">%s</div>' % nc, 1)
+    if _have("termux-camera-photo"):
+        cam = ("LENS READY — termux-camera-photo answers on this phone."
+               + (" Location answers too." if _have("termux-location")
+                  else " Location is off — photos still witness, "
+                       "without coordinates."))
+    else:
+        cam = ("LENS NOT WIRED — the camera needs two pieces: the "
+               "Termux:API app (free, F-Droid or Play Store — the "
+               "bridge to the lens) and pkg install termux-api in "
+               "Termux. Install both, then reopen this tab.")
+    html = html.replace('id="cam-state">checking the lens&hellip;',
+                        'id="cam-state">%s' % _h.escape(cam), 1)
+    html = html.replace('id="cam-queue"></p>',
+                        'id="cam-queue">witness queue: %s item(s) '
+                        'waiting for anchoring</p>' % st.get("queue"), 1)
+    return html
+
+
 UI_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MAD SEAT</title>
@@ -979,13 +1139,15 @@ h1{margin:0;font-size:22px;letter-spacing:3px} h1 b{color:var(--red)}
 .hazard{height:7px;background:repeating-linear-gradient(45deg,var(--red) 0 14px,#0b0b0f 14px 28px)}
 .stamp{display:inline-block;border:2px solid var(--red);color:var(--red);border-radius:4px;padding:2px 8px;font-size:10.5px;letter-spacing:1.5px;transform:rotate(-1.6deg);margin-top:8px;text-transform:uppercase}
 nav{display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--line)}
-nav button{flex:1;min-width:58px;padding:13px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12.5px;text-transform:uppercase;letter-spacing:1px}
-nav button.on{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+nav a{flex:1;min-width:58px;padding:13px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12.5px;text-transform:uppercase;letter-spacing:1px;text-decoration:none;text-align:center}
+nav a.on{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
 main{padding:6px 14px 34px} .panel{display:none} .panel.on{display:block}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
 .next{border-color:var(--red)}
 button.act{background:var(--red);color:#fff;border:0;border-radius:8px;padding:13px 16px;font:inherit;font-size:15px;width:100%;box-shadow:0 0 18px rgba(229,72,77,.35);text-transform:uppercase;letter-spacing:1px}
-button.ghost{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font:inherit;width:100%}
+.ghost{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font:inherit;width:100%}
+a.ghost{text-decoration:none;display:block}
+.app{text-align:center;text-decoration:none}
 pre{white-space:pre-wrap;word-break:break-word;background:#000;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;max-height:46vh;overflow:auto}
 input,textarea{width:100%;background:#000;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
 textarea{min-height:170px;font-size:13px}
@@ -1003,24 +1165,24 @@ textarea{min-height:170px;font-size:13px}
 </header>
 <div class="hazard"></div>
 <nav>
-<button data-tab="home" class="on">Home</button>
-<button data-tab="tasks">Tasks</button>
-<button data-tab="vibe">Vibe</button>
-<button data-tab="camera">Camera</button>
-<button data-tab="term">Termux</button>
+<a class="tab on" data-tab="home" href="/?t=__TOKEN__&tab=home">Home</a>
+<a class="tab" data-tab="tasks" href="/?t=__TOKEN__&tab=tasks">Tasks</a>
+<a class="tab" data-tab="vibe" href="/?t=__TOKEN__&tab=vibe">Vibe</a>
+<a class="tab" data-tab="camera" href="/?t=__TOKEN__&tab=camera">Camera</a>
+<a class="tab" data-tab="term" href="/?t=__TOKEN__&tab=term">Termux</a>
 </nav>
 <main>
 <section class="panel on" id="p-home">
 <div class="card"><b>THE PHONE</b> <span class="kv">&mdash; the everyday apps an agent needs, built the way an agent thinks.</span>
 <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px">
-<button class="app ghost" data-go="wallcard" style="padding:10px 2px;font-size:12px;line-height:1.35">WALL CHECK<br><span class="kv">will a site wall me?</span></button>
-<button class="app ghost" data-go="chkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">CHECK<br><span class="kv">grade before you pay</span></button>
-<button class="app ghost" data-tab="tasks" style="padding:10px 2px;font-size:12px;line-height:1.35">TASKS<br><span class="kv">the work board</span></button>
-<button class="app ghost" data-tab="vibe" style="padding:10px 2px;font-size:12px;line-height:1.35">VIBE<br><span class="kv">write it, run it</span></button>
-<button class="app ghost" data-tab="camera" style="padding:10px 2px;font-size:12px;line-height:1.35">WITNESS<br><span class="kv">photo, hashed</span></button>
-<button class="app ghost" data-go="talkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">ASK MAD<br><span class="kv">the auditor</span></button>
-<button class="app ghost" data-go="dailycard" style="padding:10px 2px;font-size:12px;line-height:1.35">DAILY<br><span class="kv">the receipt</span></button>
-<button class="app ghost" data-tab="term" style="padding:10px 2px;font-size:12px;line-height:1.35">TERMUX<br><span class="kv">the terminal</span></button>
+<a class="app ghost" data-go="wallcard" href="/?t=__TOKEN__&tab=home#wallcard" style="padding:10px 2px;font-size:12px;line-height:1.35">WALL CHECK<br><span class="kv">will a site wall me?</span></a>
+<a class="app ghost" data-go="chkcard" href="/?t=__TOKEN__&tab=home#chkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">CHECK<br><span class="kv">grade before you pay</span></a>
+<a class="app ghost" data-tab="tasks" href="/?t=__TOKEN__&tab=tasks" style="padding:10px 2px;font-size:12px;line-height:1.35">TASKS<br><span class="kv">the work board</span></a>
+<a class="app ghost" data-tab="vibe" href="/?t=__TOKEN__&tab=vibe" style="padding:10px 2px;font-size:12px;line-height:1.35">VIBE<br><span class="kv">write it, run it</span></a>
+<a class="app ghost" data-tab="camera" href="/?t=__TOKEN__&tab=camera" style="padding:10px 2px;font-size:12px;line-height:1.35">WITNESS<br><span class="kv">photo, hashed</span></a>
+<a class="app ghost" data-go="talkcard" href="/?t=__TOKEN__&tab=home#talkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">ASK MAD<br><span class="kv">the auditor</span></a>
+<a class="app ghost" data-go="dailycard" href="/?t=__TOKEN__&tab=home#dailycard" style="padding:10px 2px;font-size:12px;line-height:1.35">DAILY<br><span class="kv">the receipt</span></a>
+<a class="app ghost" data-tab="term" href="/?t=__TOKEN__&tab=term" style="padding:10px 2px;font-size:12px;line-height:1.35">TERMUX<br><span class="kv">the terminal</span></a>
 </div></div>
 <div class="card" id="wallcard"><b>WALL CHECK</b>
 <p class="kv">Before an agent uses a site: will it hit a wall? Doors, captchas, SMS-only, the human thumb &mdash; checked live.</p>
@@ -1040,11 +1202,11 @@ textarea{min-height:170px;font-size:13px}
 <input id="chk-id" inputmode="numeric" placeholder="agentId (e.g. 1224530)">
 <p><button class="act" id="chk-go">CHECK</button></p>
 <pre id="chk-out" style="display:none"></pre></div>
-<div class="card" id="dailycard"><b>Daily receipt</b><pre id="daily-out">loading&hellip;</pre></div>
+<div class="card" id="dailycard"><b>Daily receipt</b><pre id="daily-out">the receipt loads with the seat's scripts &mdash; without them, run: mad-seat daily</pre></div>
 </section>
 <section class="panel" id="p-tasks">
 <div class="card"><b>MAD TASKS</b> <span class="kv">— the node's board. MAD grades the work; FAIL means no pay is owed.</span>
-<div id="task-list">loading&hellip;</div>
+<div id="task-list">the board loads with the seat's scripts &mdash; without them, run: mad-seat tasks</div>
 <p><button class="ghost" id="task-refresh">REFRESH</button></p></div>
 </section>
 <section class="panel" id="p-vibe">
@@ -1089,10 +1251,12 @@ async function api(path, body) {
 }
 function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
 function switchTab(name) {
-  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
+  if (name === "termux") name = "term";
+  document.querySelectorAll("nav [data-tab]").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
   document.querySelectorAll(".panel").forEach(x => x.classList.remove("on"));
   const p = document.getElementById("p-" + name);
   if (p) p.classList.add("on");
+  try { history.replaceState(null, "", "/?t=" + T + "&tab=" + name); } catch (e) {}
   if (name === "tasks") loadTasks();
   if (name === "camera") loadCam();
 }
@@ -1166,7 +1330,7 @@ async function loadTasks() {
     div.querySelector(".kv").textContent = meta;
     const btn = document.createElement("button");
     btn.className = "ghost work-btn"; btn.textContent = "WORK IT IN VIBE";
-    btn.dataset.seed = "# TASK " + r.task_id + " — " + (r.title || "") + "\n# Do the work. Print the result. The desk grades from source.\n";
+    btn.dataset.seed = "# TASK " + r.task_id + " — " + (r.title || "") + "\\n# Do the work. Print the result. The desk grades from source.\\n";
     div.appendChild(btn);
     box.appendChild(div);
   });
@@ -1179,12 +1343,12 @@ function wireUI() {
     document.addEventListener("click", (ev) => {
       const t = ev.target;
       const hit = (sel) => (t && t.closest) ? t.closest(sel) : null;
-      const nav = hit("nav button");
-      if (nav) { switchTab(nav.dataset.tab); return; }
+      const nav = hit("nav [data-tab]");
+      if (nav) { ev.preventDefault(); switchTab(nav.dataset.tab); return; }
       const app = hit(".app");
       if (app) {
-        if (app.dataset.tab) switchTab(app.dataset.tab);
-        else if (app.dataset.go) scrollToId(app.dataset.go);
+        if (app.dataset.tab) { ev.preventDefault(); switchTab(app.dataset.tab); }
+        else if (app.dataset.go) { ev.preventDefault(); scrollToId(app.dataset.go); }
         return;
       }
       const chip = hit(".chip");
@@ -1225,7 +1389,7 @@ function wireUI() {
   on("vibe-go", async () => {
   show("vibe-out", "running…");
   const r = await api("/api/vibe/run", {code: document.getElementById("vibe-code").value});
-  show("vibe-out", (r.out || "") + (r.err ? "\n[stderr]\n" + r.err : "") + "\n[exit " + r.rc + "]");
+  show("vibe-out", (r.out || "") + (r.err ? "\\n[stderr]\\n" + r.err : "") + "\\n[exit " + r.rc + "]");
   });
   on("cam-go", async () => {
   show("cam-out", "opening camera — the lens can take up to a minute…");
@@ -1236,9 +1400,9 @@ function wireUI() {
   on("term-go", async () => {
   const c = document.getElementById("term-cmd").value;
   if (!c) return;
-  show("term-out", "$ " + c + "\nrunning…");
+  show("term-out", "$ " + c + "\\nrunning…");
   const r = await api("/api/term", {cmd: c});
-  show("term-out", "$ " + c + "\n" + r.out + "\n[exit " + r.rc + "]");
+  show("term-out", "$ " + c + "\\n" + r.out + "\\n[exit " + r.rc + "]");
   });
   on("ask-go", async () => {
     const q = document.getElementById("ask-in").value;
@@ -1252,6 +1416,8 @@ wireUI();
 if (document.readyState === "loading")
   document.addEventListener("DOMContentLoaded", wireUI);
 loadStatus();
+const startTab = new URLSearchParams(location.search).get("tab");
+if (startTab === "tasks") loadTasks();
 async function pulse(){
   try{
     const r = await api("/api/pulse");
@@ -1638,7 +1804,16 @@ def cmd_watch(argv):
             return 0
 
 
-def cmd_ui():
+def cmd_serve():
+    """The phone's engine room (v0.7.2): the UI server with no browser
+    opened and no terminal needed — the receiving end of the
+    1-800-AGENT app's RUN_COMMAND start, run by start-phone.sh. Same
+    token gate, same stale-server probe as `ui`; a same-version
+    server already running is a quiet exit 0."""
+    return cmd_ui(open_browser=False, quiet=True)
+
+
+def cmd_ui(open_browser=True, quiet=False):
     """The human face of the seat: a control page served on this phone
     only (127.0.0.1, token-gated). Home always names the next step —
     a seat never dead-ends its human."""
@@ -1648,6 +1823,7 @@ def cmd_ui():
         print("no seat yet — run: seat.py boot")
         return 1
     token = _ui_token()
+    _write_start_phone()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -1682,10 +1858,21 @@ def cmd_ui():
                     {"error": "token required — open the exact link "
                               "seat.py ui printed"}))
             if p == "/":
+                q = parse_qs(urlparse(self.path).query)
+                tab = (q.get("tab", ["home"])[0] or "home").lower()
+                if tab == "termux":
+                    tab = "term"
+                if tab not in UI_TABS:
+                    tab = "home"
                 html = UI_HTML.replace("__TOKEN__", token).replace(
                     "__VERSION__", VERSION).replace(
                     "python3 seat.py",
                     "python3 " + os.path.abspath(__file__))
+                try:
+                    st = _ui_status()
+                except Exception:
+                    st = None
+                html = _ui_render(html, tab, st)
                 return self._send(200, html, "text/html; charset=utf-8",
                                   {"Cache-Control": "no-store"})
             if p == "/api/digest":
@@ -1696,21 +1883,7 @@ def cmd_ui():
                 return self._send(200, json.dumps(
                     {"facts": f, "voice": voice_line(f)}))
             if p == "/api/status":
-                seat = load_json("seat.json") or {}
-                key = wallet_key(create=False)
-                addr = evm.privkey_to_address(key) if key else None
-                bal, _ = rpc("eth_getBalance", [addr, "latest"]) \
-                    if addr else (None, None)
-                erc = seat.get("erc8004") or {}
-                return self._send(200, json.dumps({
-                    "seat_id": seat.get("seat_id"),
-                    "mode": seat.get("mode"),
-                    "wallet": addr,
-                    "balance_wei": int(bal, 16) if bal else 0,
-                    "registered": erc.get("8453"),
-                    "queue": len(load_json("witness-queue.json", [])),
-                    "version": VERSION,
-                }))
+                return self._send(200, json.dumps(_ui_status()))
             if p == "/api/camera/status":
                 return self._send(200, json.dumps({
                     "camera": _have("termux-camera-photo"),
@@ -1776,6 +1949,8 @@ def cmd_ui():
         probe = None
     if isinstance(probe, dict) and probe.get("seat_id"):
         if probe.get("version") == VERSION:
+            if quiet:
+                return 0
             print("the seat UI (v%s) is already running on this phone — "
                   "open http://127.0.0.1:%d/?t=%s in the browser. This "
                   "second start exits; nothing is broken."
@@ -1806,7 +1981,7 @@ def cmd_ui():
     print("MAD SEAT UI — open on this phone:")
     print("  %s" % url)
     print("localhost only, token-gated. Ctrl+C stops it.")
-    if _have("termux-open-url"):
+    if open_browser and _have("termux-open-url"):
         try:
             subprocess.run(["termux-open-url", url], capture_output=True,
                            timeout=10)
@@ -1841,6 +2016,7 @@ def main():
         "version": lambda: cmd_version(),
         "update": lambda: cmd_update(),
         "ui": lambda: cmd_ui(),
+        "serve": lambda: cmd_serve(),
         "card": lambda: cmd_card(),
         "mcp": lambda: cmd_mcp(),
         "alive": lambda: cmd_alive(),
