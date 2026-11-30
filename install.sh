@@ -23,7 +23,7 @@ set -e
 # The payload downloads below are pinned by ref as well as by result: they
 # fetch from commit 9a17cb8…, the tree whose seat.py + evm.py hash to the
 # pins above. When the payload changes, the pins and that ref move together.
-SEAT_PY_SHA256="0656eec5cd22cb5ba1b52b846233f8f63bacc2cb5c4a5b04aca1a28b4fb9716d"
+SEAT_PY_SHA256="efa0825677c420db12e513de721efb296c566b3aa736efd16bcbf2f6ec75c14c"
 EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
 
 verify_pinned() {
@@ -61,9 +61,9 @@ if [ -f seat.py ]; then
   cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/a6a2ec9d682dddfc1d9b00c0b3072c4de0625fc4/seat.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/1f01c90b811dfd420422a8a41871b223f5ce9447/seat.py
   curl -sL -o "$SEAT_HOME/evm.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/a6a2ec9d682dddfc1d9b00c0b3072c4de0625fc4/evm.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/1f01c90b811dfd420422a8a41871b223f5ce9447/evm.py
 fi
 verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
 verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
