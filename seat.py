@@ -15,8 +15,15 @@ Design rules (the house rules, in code):
   proof.
 - Verdicts are never for sale and tolls are verdict-blind, same as the desk.
 
+MAD PHONE (v0.7.0): the seat is the agent's smartphone — the everyday apps
+an agent needs, built the way an agent thinks: WALL CHECK before it uses a
+site, CHECK before it pays an agent, SEAL discipline before it signs,
+TASKS for work, WITNESS for proof, PULSE for proof of life, WATCH while
+the human is away. No app dead-ends; every screen names the next step.
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
+  seat.py wall <site>          will an agent hit a wall here? doors + walls
   seat.py check <agentId>      check-before-you-tap (both chains)
   seat.py check <chainId> <agentId>
   seat.py daily                the daily receipt (human) + agent chores
@@ -53,7 +60,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -324,6 +331,110 @@ def cmd_check(argv):
               "chain; the grade above is its standing right now." if freshness == "live"
               else "  What this means: last known standing — the door is "
               "unreachable, so treat this as history, not a verdict.")
+    return 0
+
+
+def _curl(url, data=None):
+    """One fetch, the seat's way: curl, body + status code, never a guess."""
+    args = ["curl", "-s", "-L", "-m", "10", "-A", "MadSeat/" + VERSION,
+            "-o", "-", "-w", "\n%{http_code}"]
+    if data is not None:
+        args += ["-X", "POST", "-H", "Content-Type: application/json",
+                 "-H", "Accept: application/json, text/event-stream",
+                 "-d", data]
+    args.append(url)
+    try:
+        out = subprocess.run(args, capture_output=True, timeout=16).stdout
+        body, _, code = out.rpartition(b"\n")
+        return int(code), body
+    except Exception:
+        return 0, b""
+
+
+WALL_SIGNALS = [
+    ("captcha / human check", ["captcha", "verify you are human",
+                               "are you a robot", "checking your browser",
+                               "human verification", "just a moment"]),
+    ("a human thumb (biometric)", ["face id", "fingerprint", "biometric",
+                                    "passkey", "touch id"]),
+    ("SMS only", ["text message", "sms code", "enter your phone",
+                  "phone number to continue", "message and data rates"]),
+    ("the app wall", ["download our app", "get the app", "open in the app"]),
+]
+
+
+def wall_report(target):
+    """Will an agent hit a wall at this site? Doors first, walls second —
+    the check MVA's phone asked for, as a tool. Returns (lines, verdict)."""
+    t = target.strip()
+    for p in ("https://", "http://"):
+        if t.lower().startswith(p):
+            t = t[len(p):]
+    host = t.split("/")[0]
+    base = "https://" + host
+    lines = []
+    code, body = _curl(base + "/")
+    if code == 0:
+        return (["%s: NO ANSWER — the site did not respond at all." % host],
+                "NO ANSWER")
+    text = body.decode("utf-8", "replace").lower()
+    lines.append("site answers: HTTP %d (%s bytes)" % (code, f"{len(body):,}"))
+    doors = 0
+    for path, label in [("/llms.txt", "llms.txt"), ("/agent.json", "agent.json"),
+                        ("/.well-known/agent.json", "well-known agent.json"),
+                        ("/openapi.json", "openapi.json"),
+                        ("/robots.txt", "robots.txt")]:
+        c, b = _curl(base + path)
+        real = c == 200 and len(b) > 0 and b != body
+        doors += 1 if real else 0
+        lines.append("  %s %s — HTTP %d" % ("OPEN " if real else "shut ",
+                                            label, c))
+    c, b = _curl(base + "/mcp", data='{"jsonrpc":"2.0","id":1,"method":'
+                 '"initialize","params":{"protocolVersion":"2025-03-26",'
+                 '"capabilities":{},"clientInfo":{"name":"mad-seat",'
+                 '"version":"' + VERSION + '"}}}')
+    mcp = c == 401 or b'"jsonrpc"' in b
+    doors += 1 if mcp else 0
+    lines.append("  %s MCP door — HTTP %d" % ("OPEN " if mcp else "shut ", c))
+    walls = [name for name, marks in WALL_SIGNALS
+             if any(m in text for m in marks)]
+    blanket = code in (401, 403)
+    if blanket and doors == 0:
+        verdict = "WALLED"
+        lines.append("verdict: WALLED — the front door itself refuses "
+                     "(HTTP %d) and no agent door answers." % code)
+    elif walls:
+        verdict = "HUMAN DOOR"
+        lines.append("verdict: HUMAN DOOR — the site answers, but the door "
+                     "wants %s." % ", ".join(walls))
+        lines.append("an agent can look; it cannot get in alone. The human "
+                     "carries this one, or the work goes to a door with an API.")
+    elif doors >= 3:
+        verdict = "OPEN"
+        lines.append("verdict: OPEN — %d agent doors answer. An agent can "
+                     "work here." % doors)
+    elif doors >= 1:
+        verdict = "THIN DOOR"
+        lines.append("verdict: THIN DOOR — %d agent door(s) answer; the rest "
+                     "of the house is human-only." % doors)
+    else:
+        verdict = "NO DOOR"
+        lines.append("verdict: NO DOOR — the site answers humans only. "
+                     "Every agent door is shut.")
+    return lines, verdict
+
+
+def cmd_wall(argv):
+    if len(argv) != 1:
+        print("usage: seat.py wall <site>   (e.g. seat.py wall schiffy.gold)")
+        return 2
+    lines, verdict = wall_report(argv[0])
+    for ln in lines:
+        print(ln)
+    print("next: %s" % ("use it — and check the counterparty before you pay."
+                        if verdict == "OPEN" else
+                        "check the counterparty instead: seat.py check "
+                        "<agentId> — or bring the human this exact verdict."))
     return 0
 
 
@@ -884,7 +995,7 @@ textarea{min-height:170px;font-size:13px}
 .chip{display:inline-block;border:1px solid var(--line);border-radius:20px;padding:6px 12px;margin:4px 4px 0 0;font-size:12.5px;background:var(--panel);color:var(--txt)}
 </style>
 <header>
-<h1>MAD <b>SEAT</b></h1>
+<h1>MAD <b>PHONE</b></h1>
 <div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
 <div class="sub" id="seatline">loading&hellip;</div>
 <span class="stamp">Witness-anchored &middot; no verdict for sale</span>
@@ -899,20 +1010,36 @@ textarea{min-height:170px;font-size:13px}
 </nav>
 <main>
 <section class="panel on" id="p-home">
+<div class="card"><b>THE PHONE</b> <span class="kv">&mdash; the everyday apps an agent needs, built the way an agent thinks.</span>
+<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px">
+<button class="app ghost" data-go="wallcard" style="padding:10px 2px;font-size:12px;line-height:1.35">WALL CHECK<br><span class="kv">will a site wall me?</span></button>
+<button class="app ghost" data-go="chkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">CHECK<br><span class="kv">grade before you pay</span></button>
+<button class="app ghost" data-tab="tasks" style="padding:10px 2px;font-size:12px;line-height:1.35">TASKS<br><span class="kv">the work board</span></button>
+<button class="app ghost" data-tab="vibe" style="padding:10px 2px;font-size:12px;line-height:1.35">VIBE<br><span class="kv">write it, run it</span></button>
+<button class="app ghost" data-tab="camera" style="padding:10px 2px;font-size:12px;line-height:1.35">WITNESS<br><span class="kv">photo, hashed</span></button>
+<button class="app ghost" data-go="talkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">ASK MAD<br><span class="kv">the auditor</span></button>
+<button class="app ghost" data-go="dailycard" style="padding:10px 2px;font-size:12px;line-height:1.35">DAILY<br><span class="kv">the receipt</span></button>
+<button class="app ghost" data-tab="term" style="padding:10px 2px;font-size:12px;line-height:1.35">TERMUX<br><span class="kv">the terminal</span></button>
+</div></div>
+<div class="card" id="wallcard"><b>WALL CHECK</b>
+<p class="kv">Before an agent uses a site: will it hit a wall? Doors, captchas, SMS-only, the human thumb &mdash; checked live.</p>
+<input id="wall-in" placeholder="site (e.g. schiffy.gold)" style="width:65%">
+<p><button class="act" id="wall-go">CHECK THE WALL</button></p>
+<pre id="wall-out" style="display:none"></pre></div>
 <div class="card"><b>MAD SAYS</b><p class="kv" id="mad-says">waking the auditor&hellip;</p></div>
 <div class="card"><b>WHILE YOU WERE AWAY</b><p class="kv" id="away-out">checking the seat's memory&hellip;</p></div>
 <div class="card"><b>PULSE</b> <span class="kv">&mdash; the ledger, live.</span><pre id="pulse-out">watching&hellip;</pre></div>
-<div class="card"><b>TALK TO MAD</b>
+<div class="card" id="talkcard"><b>TALK TO MAD</b>
 <p class="kv">Ask the terminal: head &middot; standing &middot; reserve &middot; grade &lt;agentId&gt; &middot; daily</p>
 <p><input id="ask-in" placeholder="grade 1224530" style="width:65%"/> <button class="act" id="ask-go">ASK</button></p>
 <pre id="ask-out"></pre></div>
 <div class="card next" id="nextcard"><b>NEXT STEP</b><br><span class="kv">loading the seat&hellip;</span></div>
-<div class="card"><b>Check before you sign</b>
+<div class="card" id="chkcard"><b>Check before you sign</b>
 <p class="kv">Grade any agent's standing before your wallet moves.</p>
 <input id="chk-id" inputmode="numeric" placeholder="agentId (e.g. 1224530)">
 <p><button class="act" id="chk-go">CHECK</button></p>
 <pre id="chk-out" style="display:none"></pre></div>
-<div class="card"><b>Daily receipt</b><pre id="daily-out">loading&hellip;</pre></div>
+<div class="card" id="dailycard"><b>Daily receipt</b><pre id="daily-out">loading&hellip;</pre></div>
 </section>
 <section class="panel" id="p-tasks">
 <div class="card"><b>MAD TASKS</b> <span class="kv">— the node's board. MAD grades the work; FAIL means no pay is owed.</span>
@@ -1041,6 +1168,18 @@ async function loadTasks() {
   });
 }
 document.getElementById("task-refresh").onclick = loadTasks;
+document.querySelectorAll(".app").forEach(a => a.onclick = () => {
+  if (a.dataset.tab) { document.querySelector("nav button[data-tab='" + a.dataset.tab + "']").click(); return; }
+  const el = document.getElementById(a.dataset.go);
+  if (el) el.scrollIntoView({behavior: "smooth"});
+});
+document.getElementById("wall-go").onclick = async () => {
+  const s = document.getElementById("wall-in").value.trim();
+  if (!s) return;
+  show("wall-out", "knocking on every door…");
+  const r = await api("/api/wall", {site: s});
+  show("wall-out", r.out);
+};
 document.getElementById("chk-go").onclick = async () => {
   const id = document.getElementById("chk-id").value.trim();
   if (!id) return;
@@ -1562,6 +1701,9 @@ def cmd_ui():
                     argv = [str(body["chainId"]), str(body.get("agentId", ""))]
                 text, rc = _capture(cmd_check, argv)
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
+            if p == "/api/wall":
+                text, rc = _capture(cmd_wall, [str(body.get("site", ""))])
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
             if p == "/api/register":
                 text, rc = _capture(cmd_register)
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
@@ -1611,6 +1753,7 @@ def main():
     cmd, argv = sys.argv[1], sys.argv[2:]
     return {
         "boot": lambda: cmd_boot(),
+        "wall": lambda: cmd_wall(argv),
         "check": lambda: cmd_check(argv),
         "daily": lambda: cmd_daily(),
         "witness": lambda: cmd_witness(argv),
