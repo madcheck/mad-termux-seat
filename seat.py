@@ -53,7 +53,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -77,16 +77,77 @@ def rpc(method, params):
         return None, str(e)
 
 
-def wallet_key():
-    """The seat's EVM key (wallet.key, 0600) — created on first use."""
+def wallet_key(create=True):
+    """The seat's EVM key (wallet.key, 0600). Born at boot/register —
+    never at read: with create=False a missing key returns None instead
+    of minting key material on a seat that was only looked at (F5)."""
     key_file = path("wallet.key")
     if not os.path.exists(key_file):
+        if not create:
+            return None
         os.makedirs(HOME, exist_ok=True)
         with open(key_file, "w") as f:
             f.write(secrets.token_hex(32))
         os.chmod(key_file, 0o600)
     with open(key_file) as f:
         return bytes.fromhex(f.read().strip())
+
+
+REGISTERED_TOPIC = ("0xca52e62c367d81bb2e328eb795f7c7ba24afb478"
+                    "408a26c0e201d155c449bc4a")
+
+# The pair story (F3): this seat version is pinned to one evm.py. The
+# update door replaces seat.py only, so boot and update both check the
+# sibling file against this pin and say so loudly when they drift.
+EVM_SHA256 = ("11c38558564a888d5864a8d80e5df214028def9de600e08b324"
+              "e23bbf9218206")
+
+
+def _evm_ok():
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "evm.py"), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest() == EVM_SHA256
+    except Exception:
+        return False
+
+
+def chain_agent_id(address, tx_hint=None):
+    """The ERC-8004 agentId this wallet owns on Base, read from chain.
+    Returns (agent_id, owns_any): agent_id is None when the id cannot be
+    resolved; owns_any is False only on a clean zero balance. Resolution
+    order: the seat's own register tx (exact, one call), then
+    tokenOfOwnerByIndex where the registry supports it."""
+    if tx_hint:
+        receipt, _ = rpc("eth_getTransactionReceipt", [tx_hint])
+        if receipt:
+            for log in receipt.get("logs", []):
+                topics = log.get("topics", [])
+                if topics and topics[0].lower() == REGISTERED_TOPIC \
+                        and len(topics) > 1:
+                    return int(topics[1], 16), True
+    reg = "0x" + REGISTRY.hex()
+    pad = "000000000000000000000000" + address[2:].lower()
+    bal, _ = rpc("eth_call", [{"to": reg, "data": "0x70a08231" + pad},
+                              "latest"])
+    if bal is None or int(bal, 16) < 1:
+        return None, False
+    tok, _ = rpc("eth_call", [{"to": reg,
+                               "data": "0x2f745c59" + pad + "%064x" % 0},
+                              "latest"])
+    if not tok:
+        return None, True
+    return int(tok, 16), True
+
+
+def _wake(on):
+    """Hold Android awake while the seat works (F7). Best-effort only."""
+    cmd = "termux-wake-lock" if on else "termux-wake-unlock"
+    if _have(cmd):
+        try:
+            subprocess.run([cmd], capture_output=True, timeout=10)
+        except Exception:
+            pass
 
 
 def post(route, obj):
@@ -178,6 +239,10 @@ def self_grade():
 
 def cmd_boot():
     print("MAD SEAT v%s" % VERSION)
+    if not _evm_ok():
+        print("  WARNING: evm.py beside seat.py does not match this "
+              "seat's pin — the pair is out of joint. Reinstall via the "
+              "pinned line before signing anything.")
     checks = self_grade()
     seat = load_json("seat.json")
     if not seat:
@@ -366,6 +431,19 @@ def cmd_register():
         return 1
     priv = wallet_key()
     address = evm.privkey_to_address(priv)
+    owned_id, owns = chain_agent_id(
+        address, (seat.get("erc8004") or {}).get("tx"))
+    if owns:
+        rec = dict(seat.get("erc8004") or {})
+        if owned_id is not None:
+            rec["8453"] = owned_id
+        rec["wallet"] = address
+        seat["erc8004"] = rec
+        save_json("seat.json", seat)
+        print("ALREADY REGISTERED — this wallet owns ERC-8004 Base "
+              "agentId %s. Nothing was signed; a second register would "
+              "buy a second agent." % owned_id)
+        return 0
     bal, err = rpc("eth_getBalance", [address, "latest"])
     if bal is None:
         print("RPC unreachable (%s) — registration not attempted." % err)
@@ -389,15 +467,21 @@ def cmd_register():
         REGISTRY, 0, evm.register_calldata(uri))
     sent, err = rpc("eth_sendRawTransaction", [raw])
     if sent is None:
-        print("broadcast failed (%s) — tx was signed but not sent." % err)
+        print("UNVERIFIED — the send did not answer (%s). The tx may "
+              "already be broadcast; its hash is %s — check "
+              "https://basescan.org/tx/%s before anything else. Do NOT "
+              "register again until the desk reads it." % (err, tx_hash,
+                                                           tx_hash))
         return 1
     print("broadcast: %s" % sent)
     print("explorer: https://basescan.org/tx/%s" % sent)
+    _wake(True)
     for _ in range(12):
         time.sleep(5)
         receipt, _ = rpc("eth_getTransactionReceipt", [sent])
         if receipt:
             if receipt.get("status") != "0x1":
+                _wake(False)
                 print("REVERTED on chain — nothing was registered. "
                       "tx: %s" % sent)
                 print("The desk reads the failure before any retry; "
@@ -405,12 +489,12 @@ def cmd_register():
                 return 1
             agent_id = None
             for log in receipt.get("logs", []):
-                if log.get("address", "").lower() == \
-                        "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432":
-                    topics = log.get("topics", [])
-                    if len(topics) > 1:
-                        agent_id = int(topics[1], 16)
+                topics = log.get("topics", [])
+                if topics and topics[0].lower() == REGISTERED_TOPIC \
+                        and len(topics) > 1:
+                    agent_id = int(topics[1], 16)
                     break
+            _wake(False)
             if agent_id is None:
                 print("tx succeeded but no registration event was found "
                       "in the receipt — UNVERIFIED. tx: %s" % sent)
@@ -424,6 +508,7 @@ def cmd_register():
             print("MAD verifies this from the chain and anchors the "
                   "birth to the witness ledger.")
             return 0
+    _wake(False)
     print("sent but unconfirmed after 60s — check the explorer link; "
           "do not re-send blindly.")
     return 0
@@ -447,12 +532,12 @@ def cmd_witness_photo():
         digest = hashlib.sha256(f.read()).hexdigest()
     loc = None
     if _have("termux-location"):
-        out = subprocess.run(["termux-location"], capture_output=True,
-                             text=True, timeout=30)
         try:
+            out = subprocess.run(["termux-location"], capture_output=True,
+                                 text=True, timeout=30)
             loc = json.loads(out.stdout)
         except Exception:
-            loc = None
+            loc = None  # a cold GPS must never cost the witness (F1)
     queue = load_json("witness-queue.json", [])
     entry = {"ts": int(time.time()), "sha256": digest, "kind": "photo"}
     if loc and "latitude" in loc:
@@ -479,6 +564,19 @@ def cmd_status():
         return 1
     last = load_json("last-daily.json", {})
     queue = load_json("witness-queue.json", [])
+    erc = seat.get("erc8004") or {}
+    if not erc.get("8453"):
+        key = wallet_key(create=False)
+        if key:
+            real, owns = chain_agent_id(evm.privkey_to_address(key),
+                                        erc.get("tx"))
+            if owns and real is not None:
+                erc["8453"] = real
+                erc["wallet"] = evm.privkey_to_address(key)
+                seat["erc8004"] = erc
+                save_json("seat.json", seat)
+                print("record repaired from chain: ERC-8004 Base "
+                      "agentId %s" % real)
     print("seat %s (%s) api=%s · MAD SEAT v%s"
           % (seat["seat_id"], seat["mode"], seat["api"], VERSION))
     print("erc8004: %s" % (seat["erc8004"] or "not registered (bond door pending)"))
@@ -556,6 +654,10 @@ def cmd_update():
         print("seat updated: v%s → v%s · sha256 %s… verified against the "
               "committed checksum · source %s"
               % (VERSION, newver, got[:12], base))
+        if not _evm_ok():
+            print("NOTE: evm.py beside the new seat.py does not match "
+                  "its pin — the update door cannot move evm.py; "
+                  "reinstall via the pinned line to re-joint the pair.")
         return 0
     print("UPDATE REFUSED — no source served a verifiable seat.py.")
     for n in notes:
@@ -583,6 +685,7 @@ def seat_card():
     """This seat's agent card — who it is, where its doors are, and who
     grades it. Printed for agents, not humans."""
     seat = load_json("seat.json") or {}
+    key = wallet_key(create=False)
     return {
         "name": "MAD SEAT %s" % seat.get("seat_id", "unborn"),
         "description": "A pocket node of the MADxFLOW network, seated from "
@@ -591,7 +694,7 @@ def seat_card():
                        "witnesses the physical world by camera hash.",
         "seat_id": seat.get("seat_id"),
         "mode": seat.get("mode"),
-        "wallet": evm.privkey_to_address(wallet_key()),
+        "wallet": evm.privkey_to_address(key) if key else None,
         "erc8004": seat.get("erc8004"),
         "skills": ["check-before-you-sign", "mad-tasks", "witness-photo",
                    "daily-receipt", "vibe-code"],
@@ -1007,12 +1110,16 @@ def cmd_ui():
                     {"error": "token required — open the exact link "
                               "seat.py ui printed"}))
             if p == "/":
-                return self._send(200, UI_HTML.replace("__TOKEN__", token),
-                                  "text/html; charset=utf-8")
+                html = UI_HTML.replace("__TOKEN__", token).replace(
+                    "python3 seat.py",
+                    "python3 " + os.path.abspath(__file__))
+                return self._send(200, html, "text/html; charset=utf-8")
             if p == "/api/status":
                 seat = load_json("seat.json") or {}
-                addr = evm.privkey_to_address(wallet_key())
-                bal, _ = rpc("eth_getBalance", [addr, "latest"])
+                key = wallet_key(create=False)
+                addr = evm.privkey_to_address(key) if key else None
+                bal, _ = rpc("eth_getBalance", [addr, "latest"]) \
+                    if addr else (None, None)
                 erc = seat.get("erc8004") or {}
                 return self._send(200, json.dumps({
                     "seat_id": seat.get("seat_id"),
@@ -1065,7 +1172,14 @@ def cmd_ui():
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
             return self._send(404, json.dumps({"error": "no such door"}))
 
-    srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
+    except OSError:
+        print("the seat UI is already running on this phone — open "
+              "http://127.0.0.1:%d/ (the token link is in that session's "
+              "first print). This second start exits; nothing is broken."
+              % UI_PORT)
+        return 0
     url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
     print("MAD SEAT UI — open on this phone:")
     print("  %s" % url)
@@ -1076,10 +1190,13 @@ def cmd_ui():
                            timeout=10)
         except Exception:
             pass  # the printed link works either way; never kill the UI
+    _wake(True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("UI stopped.")
+    finally:
+        _wake(False)
     return 0
 
 
