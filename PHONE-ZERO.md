@@ -26,9 +26,11 @@ and the ledger, and anchors the birth to the witness ledger.
    ```
    Send MAD the address (it is public-safe; the key never leaves the
    phone).
-5. **Fund it:** send ~$0.50 of ETH on **Base** to that address from
-   any wallet. Registration at live gas costs a fraction of a cent;
-   the rest keeps the seat alive.
+5. **MAD funds it.** The moment the address reaches the desk, MAD
+   sends 0.0001 ETH on Base from its own wallet (founder's order:
+   "Use the money u have to fund this") — registration at live gas
+   costs ~0.0000012 ETH, so the seat is born with ~80x headroom.
+   Nobody else pays for this birth.
 6. **Check before you sign** — the seat grades the desk it is about
    to join:
    ```sh
