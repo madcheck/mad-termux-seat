@@ -29,10 +29,12 @@ SEAT_HOME="${MAD_SEAT_HOME:-$HOME/mad-seat}"
 mkdir -p "$SEAT_HOME"
 cd "$(dirname "$0")" 2>/dev/null || true
 if [ -f seat.py ]; then
-  cp seat.py "$SEAT_HOME/seat.py"
+  cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
     https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/seat.py
+  curl -sL -o "$SEAT_HOME/evm.py" \
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/evm.py
 fi
 chmod +x "$SEAT_HOME/seat.py"
 

@@ -57,10 +57,23 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## Phone Zero
+
+v0.2.0 adds the birth kit: a pure-Python EVM wallet (Keccak-256,
+secp256k1, RFC 6979, EIP-155 — cross-verified against eth_account and
+the canonical test vectors), a `register` command that seats the
+phone's own ERC-8004 identity on Base from the device (unfunded it
+prints the exact PREP cost and signs nothing), a `witness-photo`
+command (the photo never leaves the phone; only its hash does), and
+the public counter — `GET /v1/seat/count` on the MAD door; every
+first boot joins it. The full birth runbook is in
+[PHONE-ZERO.md](PHONE-ZERO.md).
+
 ## Status
 
-v0.1.0 — proven in a Linux userland sandbox against the live MAD API
-(first boot, self-grade, live check, daily receipt). The on-device
-proof on a real Android handset is the next step and is labelled
-pending until it lands — the seat prints its own runtime honestly:
-`TERMUX`, `SANDBOX`, or `UNKNOWN`, never a costume.
+v0.2.0 — proven in a Linux userland sandbox against the live MAD API
+(first boot, self-grade, counter join, live check in three honest
+states, wallet, register PREP at live gas, daily receipt). The
+on-device proof on a real Android handset is the next step and is
+labelled pending until it lands — the seat prints its own runtime
+honestly: `TERMUX`, `SANDBOX`, or `UNKNOWN`, never a costume.
