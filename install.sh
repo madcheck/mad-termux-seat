@@ -17,13 +17,13 @@
 # through the MAD BOND door, never a silent installer act.
 set -e
 
-# Pinned release hashes (MAD SEAT v0.7.1). The installer refuses to run any
+# Pinned release hashes (MAD SEAT v0.7.2). The installer refuses to run any
 # file that does not match these — checked after placement, before chmod,
 # before boot. These pins are the receipt the install line prints.
 # The payload downloads below are pinned by ref as well as by result: they
-# fetch from commit 56832341…, the tree whose seat.py + evm.py hash to the
+# fetch from commit 9e2f91ff…, the tree whose seat.py + evm.py hash to the
 # pins above. When the payload changes, the pins and that ref move together.
-SEAT_PY_SHA256="58dd1100e03784bd3d2268172c0d885932eccc130a280bad06cbd8d63bb53764"
+SEAT_PY_SHA256="12f5fac91c512139f662396022d2f3e0f3f94d3e8d669474d586c6043e0fa524"
 EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
 
 verify_pinned() {
@@ -61,13 +61,30 @@ if [ -f seat.py ]; then
   cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/56832341fdbbb6e5761ed5c4f1d1495a2f365bb7/seat.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9e2f91ffb0aed0d7fcb1f0a7b5ae5dc24ea2b796/seat.py
   curl -sL -o "$SEAT_HOME/evm.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/56832341fdbbb6e5761ed5c4f1d1495a2f365bb7/evm.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9e2f91ffb0aed0d7fcb1f0a7b5ae5dc24ea2b796/evm.py
 fi
 verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
 verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
 chmod +x "$SEAT_HOME/seat.py"
+
+# The no-terminal door (v0.7.2): the 1-800-AGENT app starts the phone
+# through Termux's RUN_COMMAND intent, and that door only opens when
+# termux.properties allows external apps. Preserve whatever is already
+# in the file; make sure the line is set. (start-phone.sh itself is
+# written by seat.py at boot below — its text lives in seat.py, so it
+# rides the seat.py pin above; there is no third pin to drift.)
+mkdir -p "$HOME/.termux"
+PROPS="$HOME/.termux/termux.properties"
+touch "$PROPS"
+if grep -q '^allow-external-apps[[:space:]]*=' "$PROPS"; then
+  sed -i 's/^allow-external-apps[[:space:]]*=.*/allow-external-apps=true/' "$PROPS"
+else
+  echo 'allow-external-apps=true' >> "$PROPS"
+fi
+echo "termux.properties: allow-external-apps=true (the RUN_COMMAND door)"
+echo "Restart Termux once — exit it fully, then reopen — so it picks that up."
 
 # Termux:Boot hook — wakes the seat with the phone (app must be installed).
 BOOT_DIR="$HOME/.termux/boot"
@@ -85,3 +102,4 @@ MAD_SEAT_HOME="$SEAT_HOME" python3 "$SEAT_HOME/seat.py" boot
 echo
 echo "Daily habit:  python3 ~/mad-seat/seat.py daily"
 echo "Before you sign anything for an agent:  python3 ~/mad-seat/seat.py check <agentId>"
+echo "No terminal next time:  ~/mad-seat/start-phone.sh opens the phone in your browser."
