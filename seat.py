@@ -460,7 +460,8 @@ def cmd_witness_photo():
 
 
 def _have(cmd):
-    return subprocess.run(["which", cmd], capture_output=True).returncode == 0
+    import shutil
+    return shutil.which(cmd) is not None
 
 
 def cmd_status():
@@ -946,7 +947,11 @@ def cmd_ui():
     print("  %s" % url)
     print("localhost only, token-gated. Ctrl+C stops it.")
     if _have("termux-open-url"):
-        subprocess.run(["termux-open-url", url], capture_output=True)
+        try:
+            subprocess.run(["termux-open-url", url], capture_output=True,
+                           timeout=10)
+        except Exception:
+            pass  # the printed link works either way; never kill the UI
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
