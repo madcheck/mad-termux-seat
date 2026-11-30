@@ -53,6 +53,11 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
+VERSION = "0.3.2"
+UPDATE_SOURCES = [
+    "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
+    "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
+]
 
 
 def rpc(method, params):
@@ -172,6 +177,7 @@ def self_grade():
 
 
 def cmd_boot():
+    print("MAD SEAT v%s" % VERSION)
     checks = self_grade()
     seat = load_json("seat.json")
     if not seat:
@@ -471,12 +477,89 @@ def cmd_status():
         return 1
     last = load_json("last-daily.json", {})
     queue = load_json("witness-queue.json", [])
-    print("seat %s (%s) api=%s" % (seat["seat_id"], seat["mode"], seat["api"]))
+    print("seat %s (%s) api=%s · MAD SEAT v%s"
+          % (seat["seat_id"], seat["mode"], seat["api"], VERSION))
     print("erc8004: %s" % (seat["erc8004"] or "not registered (bond door pending)"))
     print("witness queue: %d item(s)" % len(queue))
     print("last daily: %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ",
            time.gmtime(last["ts"])) if last else "never"))
     return 0
+
+
+def cmd_version():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(here, "seat.py"), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+    except Exception as e:
+        print("cannot read own file: %s" % e)
+        return 1
+    print("MAD SEAT v%s · seat.py sha256 %s" % (VERSION, digest[:16]))
+    return 0
+
+
+def _fetch(url, timeout=20):
+    try:
+        out = subprocess.run(["curl", "-sL", "-m", str(timeout), url],
+                             capture_output=True, timeout=timeout + 5)
+        if out.returncode != 0:
+            return None
+        return out.stdout
+    except Exception:
+        return None
+
+
+def cmd_update():
+    """Self-verifying update. Fetch seat.py + its committed sha256 from the
+    first source that serves a matching pair; verify the hash, compile-check,
+    then replace. A stale or wrong file is refused loudly — never run."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(here, "seat.py")
+    bust = "?cb=%d" % int(time.time())
+    notes = []
+    for base in UPDATE_SOURCES:
+        want_raw = _fetch(base + "seat.py.sha256" + bust)
+        if not want_raw:
+            notes.append("%s: no answer" % base)
+            continue
+        try:
+            want = want_raw.decode().split()[0].strip().lower()
+        except Exception:
+            want = ""
+        if len(want) != 64:
+            notes.append("%s: no checksum served" % base)
+            continue
+        blob = _fetch(base + "seat.py" + bust)
+        if not blob:
+            notes.append("%s: checksum served, file missing" % base)
+            continue
+        got = hashlib.sha256(blob).hexdigest()
+        if got != want:
+            notes.append("%s: hash mismatch — stale or wrong file" % base)
+            continue
+        try:
+            compile(blob.decode(), "seat.py", "exec")
+        except Exception as e:
+            notes.append("%s: fetched file does not compile (%s)" % (base, e))
+            continue
+        newver = "?"
+        for line in blob.decode(errors="replace").splitlines():
+            if line.startswith("VERSION ="):
+                newver = line.split("=")[1].strip().strip('"')
+                break
+        tmp = target + ".new"
+        with open(tmp, "wb") as f:
+            f.write(blob)
+        os.replace(tmp, target)
+        print("seat updated: v%s → v%s · sha256 %s… verified against the "
+              "committed checksum · source %s"
+              % (VERSION, newver, got[:12], base))
+        return 0
+    print("UPDATE REFUSED — no source served a verifiable seat.py.")
+    for n in notes:
+        print("  " + n)
+    print("The running seat is untouched.")
+    return 1
 
 
 def _capture(fn, *args):
@@ -615,7 +698,7 @@ def cmd_mcp():
             reply(id_, {"protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "mad-seat",
-                                       "version": "0.3.0"}})
+                                       "version": VERSION}})
         elif method == "tools/list":
             reply(id_, {"tools": tools})
         elif method == "tools/call":
@@ -974,6 +1057,8 @@ def main():
         "register": lambda: cmd_register(),
         "count": lambda: cmd_count(),
         "status": lambda: cmd_status(),
+        "version": lambda: cmd_version(),
+        "update": lambda: cmd_update(),
         "ui": lambda: cmd_ui(),
         "card": lambda: cmd_card(),
         "mcp": lambda: cmd_mcp(),
