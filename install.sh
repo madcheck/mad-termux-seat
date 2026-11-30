@@ -5,8 +5,9 @@
 # What it does, in the open (read this file — it is short on purpose):
 #   1. checks this is really Termux
 #   2. installs python + curl from Termux's own repos (nothing else)
-#   3. lays the seat into ~/mad-seat and runs its first boot, which grades
-#      the seat's own home before trusting it
+#   3. lays the seat into ~/mad-seat and verifies seat.py + evm.py against
+#      the SHA-256 sums pinned in this file — a mismatch stops the install
+#      before anything runs; then the first boot grades the seat's own home
 #   4. installs a Termux:Boot hook so the seat wakes with the phone and
 #      prints its daily receipt (only if the Termux:Boot app is present)
 # It never asks for root (Termux has none to give), never touches a wallet,
@@ -14,14 +15,37 @@
 # through the MAD BOND door, never a silent installer act.
 set -e
 
+# Pinned release hashes (MAD SEAT v0.4.0). The installer refuses to run any
+# file that does not match these — checked after placement, before chmod,
+# before boot. These pins are the receipt the install line prints.
+SEAT_PY_SHA256="314aef96475fce8857a479de467e033c4e96da919ab4f09e9240d82db5803c93"
+EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
+
+verify_pinned() {
+  # $1 = file, $2 = pinned sha256, $3 = label
+  actual="$(sha256sum "$1" 2>/dev/null | awk '{print $1}')"
+  if [ "$actual" != "$2" ]; then
+    echo "REFUSED: $3 does not match its pinned SHA-256."
+    echo "  pinned: $2"
+    echo "  got:    ${actual:-<unreadable>}"
+    echo "Nothing runs from it. The file has been removed."
+    rm -f "$1"
+    exit 1
+  fi
+  echo "verified $3 — sha256 matches the pin"
+}
+
 if [ -z "$PREFIX" ] || [ "${PREFIX#*com.termux}" = "$PREFIX" ]; then
   echo "This installer runs inside Termux on Android. \$PREFIX is not a Termux prefix."
   echo "Get Termux from F-Droid or the GitHub release — never a random APK mirror:"
-  echo "the seat's first boot checks the install against the official SHA-256 sums."
+  echo "this installer pins the SHA-256 of the files it installs and refuses anything that does not match."
   exit 1
 fi
 
 echo "MAD SEAT — installing from Termux's own repos"
+echo "Pinned release hashes:"
+echo "  seat.py  $SEAT_PY_SHA256"
+echo "  evm.py   $EVM_PY_SHA256"
 pkg update -y >/dev/null 2>&1 || true
 pkg install -y python curl
 
@@ -36,6 +60,8 @@ else
   curl -sL -o "$SEAT_HOME/evm.py" \
     https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/evm.py
 fi
+verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
+verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
 chmod +x "$SEAT_HOME/seat.py"
 
 # Termux:Boot hook — wakes the seat with the phone (app must be installed).
