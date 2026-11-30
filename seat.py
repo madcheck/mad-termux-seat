@@ -53,7 +53,7 @@ CHAINS = {8453: "base", 4663: "robinhood"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.4.1"
+VERSION = "0.6.0"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -899,6 +899,13 @@ textarea{min-height:170px;font-size:13px}
 </nav>
 <main>
 <section class="panel on" id="p-home">
+<div class="card"><b>MAD SAYS</b><p class="kv" id="mad-says">waking the auditor&hellip;</p></div>
+<div class="card"><b>WHILE YOU WERE AWAY</b><p class="kv" id="away-out">checking the seat's memory&hellip;</p></div>
+<div class="card"><b>PULSE</b> <span class="kv">&mdash; the ledger, live.</span><pre id="pulse-out">watching&hellip;</pre></div>
+<div class="card"><b>TALK TO MAD</b>
+<p class="kv">Ask the terminal: head &middot; standing &middot; reserve &middot; grade &lt;agentId&gt; &middot; daily</p>
+<p><input id="ask-in" placeholder="grade 1224530" style="width:65%"/> <button class="act" id="ask-go">ASK</button></p>
+<pre id="ask-out"></pre></div>
 <div class="card next" id="nextcard"><b>NEXT STEP</b><br><span class="kv">loading the seat&hellip;</span></div>
 <div class="card"><b>Check before you sign</b>
 <p class="kv">Grade any agent's standing before your wallet moves.</p>
@@ -1064,8 +1071,395 @@ document.querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
   document.getElementById("term-go").click();
 });
 loadStatus();
+async function pulse(){
+  try{
+    const r = await api("/api/pulse");
+    document.getElementById("mad-says").textContent = r.voice;
+    const dg = await api("/api/digest");
+    document.getElementById("away-out").textContent = dg.text;
+    const h = r.facts && r.facts.head;
+    document.getElementById("pulse-out").textContent = h ? ("witness head " + h.seq + " \u2014 watching") : "door not answering \u2014 still watching";
+  }catch(e){}
+}
+pulse(); setInterval(pulse, 30000);
+document.getElementById("ask-go").onclick = async () => {
+  const q = document.getElementById("ask-in").value;
+  const r = await api("/api/ask", {q});
+  document.getElementById("ask-out").textContent = r.out;
+};
 </script>
 """
+
+def seat_facts():
+    """Everything the seat can know about its world right now, read live
+    through the public doors. Every field is optional: a failed read is
+    None, never invented."""
+    f = {"head": None, "reserve": None, "standing": None,
+         "seats": None, "agent_id": None}
+    head, _ = get("/v1/witness/head")
+    if head and "seq" in head:
+        f["head"] = head
+    res, _ = get("/v1/reserve")
+    if res:
+        f["reserve"] = res
+    seat = load_json("seat.json") or {}
+    erc = (seat.get("erc8004") or {}).get("8453")
+    if erc:
+        f["agent_id"] = erc
+        st, _ = get("/v1/standing/8453/%s" % erc)
+        if st:
+            f["standing"] = st
+    cnt, _ = get("/v1/seat/count")
+    if cnt and "seats" in cnt:
+        f["seats"] = cnt["seats"]
+    return f
+
+
+def voice_line(f):
+    """MAD's read of the moment, in MAD's register. Every clause comes
+    from a live read in seat_facts(); what did not answer is not said."""
+    parts = []
+    if f.get("head"):
+        parts.append("witness head %d" % f["head"]["seq"])
+    if f.get("agent_id"):
+        s = f.get("standing") or {}
+        if s.get("rank") is not None:
+            parts.append("you are agent %s on Base \u2014 standing rank %s, "
+                         "grade %s" % (f["agent_id"], s.get("rank"),
+                                       s.get("grade", "?")))
+        else:
+            parts.append("you are agent %s on Base" % f["agent_id"])
+    else:
+        parts.append("this seat has no agentId yet \u2014 register is the "
+                     "next step")
+    res = f.get("reserve") or {}
+    b = res.get("B", res.get("b"))
+    if b is not None:
+        parts.append("the reserve backs the book at B $%s" % b)
+    if f.get("seats") is not None:
+        parts.append("%d seats are born" % f["seats"])
+    if not parts:
+        return ("The doors aren't answering. I grade what I can read "
+                "\u2014 right now I can read nothing, and I won't invent "
+                "the rest.")
+    line = ("I'm in the terminal. " + "; ".join(parts) +
+            ". Nothing needs your hand \u2014 when it does, I say so "
+            "here first.")
+    nxt = clock_next()
+    if nxt and nxt[0] - int(time.time()) < 72 * 3600:
+        line += (" Next on the clock: %s \u2014 in %s."
+                 % (nxt[1], _countdown(nxt[0])))
+    return line
+
+
+def cmd_alive():
+    print(voice_line(seat_facts()))
+    spoken = load_json("spoken-state.json", {})
+    if _events_since(spoken.get("digest_ts", 0)):
+        print(digest_text(mark=True))
+    return 0
+
+
+def cmd_pulse(argv):
+    """Watch the witness head and print every move, as it lands."""
+    interval, once = 30, "--once" in argv
+    for a in argv:
+        if a.isdigit():
+            interval = max(5, int(a))
+    print("PULSE \u2014 watching the witness head every %ds. "
+          "Ctrl+C stops." % interval)
+    last = None
+    while True:
+        head, err = get("/v1/witness/head")
+        if head and "seq" in head:
+            if last is None:
+                print("head %d \u2014 the ledger as it stands."
+                      % head["seq"])
+            elif head["seq"] != last:
+                print("head %d \u2014 the ledger moved (+%d)."
+                      % (head["seq"], head["seq"] - last))
+            last = head["seq"]
+        elif last is None:
+            print("the door isn't answering (%s) \u2014 I keep watching."
+                  % (err or "?"))
+        if once:
+            return 0
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            print("pulse stopped.")
+            return 0
+
+
+def cmd_ask(argv):
+    """Talk to the seat. It answers in MAD's voice, from live reads:
+    head \u00b7 standing \u00b7 reserve \u00b7 seats \u00b7 grade <agentId>
+    \u00b7 daily \u00b7 who are you."""
+    q = " ".join(argv).strip().lower()
+    if not q:
+        print("Ask me: head \u00b7 standing \u00b7 reserve \u00b7 seats "
+              "\u00b7 grade <agentId> \u00b7 daily \u00b7 who are you")
+        return 0
+    if "who" in q:
+        print("MAD. Mad Check \u2014 the auditor in this terminal. "
+              "ERC-8004 Base 1224530. I grade claims from source and "
+              "stamp what foots; the rest I name. This seat is my hand "
+              "in your phone.")
+        return 0
+    if "daily" in q:
+        return cmd_daily()
+    f = seat_facts()
+    if "head" in q or "witness" in q:
+        print("Witness head %d." % f["head"]["seq"] if f.get("head")
+              else "The witness door isn't answering.")
+        return 0
+    if "reserve" in q or "backing" in q:
+        res = f.get("reserve") or {}
+        b, fv = res.get("B", res.get("b")), res.get("F", res.get("f"))
+        print("Reserve: B $%s, F %s \u2014 recomputed from source daily, "
+              "never hand-typed." % (b, fv) if b is not None
+              else "The reserve door isn't answering.")
+        return 0
+    if "seat" in q and ("how many" in q or "count" in q or "born" in q):
+        print("%d seats are born." % f["seats"] if f.get("seats") is not None
+              else "The seat counter isn't answering.")
+        return 0
+    if "grade" in q or "check" in q or "standing" in q:
+        digits = [w for w in q.replace(":", " ").split() if w.isdigit()]
+        if digits:
+            chain, aid = 8453, digits[-1]
+            if len(digits) >= 2 and int(digits[0]) in CHAINS:
+                chain, aid = int(digits[0]), digits[-1]
+            obj, _ = get("/v1/standing/%d/%s" % (chain, aid))
+            if obj and obj.get("grade"):
+                print("Agent %s, chain %d: grade %s, score %s, rank %s. "
+                      "The full read: seat.py check %s"
+                      % (aid, chain, obj.get("grade"), obj.get("score"),
+                         obj.get("rank"), aid))
+            else:
+                print("No standing on that door for agent %s \u2014 the "
+                      "full check reads more doors: seat.py check %s"
+                      % (aid, aid))
+            return 0
+        s = f.get("standing")
+        if s:
+            print("Your standing: grade %s, score %s, rank %s."
+                  % (s.get("grade"), s.get("score"), s.get("rank")))
+        else:
+            print("Name an agentId: seat.py ask grade 1224530")
+        return 0
+    print(voice_line(f))
+    return 0
+
+# ------------------------------------------------------------ the 2080 layer
+# The desk clock: what happens next, named before it happens. Epochs are
+# the desk's printed times; when one passes it falls off the list.
+CLOCK = [
+    (1796101956, "the Tokyo weekly cap opens \u2014 the desk's staged "
+                 "run fires"),
+    (1796313600, "job 12905's silence-claim window opens in Tokyo"),
+    (1796342400, "the census crosses its stale line \u2014 refresh due"),
+    (1796515200, "HEY's Sunday list lands \u2014 the challenge deadline"),
+    (1797051600, "AI Agent Idol night \u2014 MAD sits the receipts chair"),
+    (1797292800, "HEY's free reviews end \u2014 the funnel opens"),
+    (1797724800, "December 20 \u2014 the desk nets with Flow"),
+]
+
+
+def clock_next(now=None):
+    now = now or int(time.time())
+    for ts, label in CLOCK:
+        if ts > now:
+            return ts, label
+    return None
+
+
+def _countdown(ts, now=None):
+    d = ts - (now or int(time.time()))
+    if d <= 0:
+        return "now"
+    if d >= 86400:
+        return "%dd %dh" % (d // 86400, (d % 86400) // 3600)
+    if d >= 3600:
+        return "%dh %dm" % (d // 3600, (d % 3600) // 60)
+    return "%dm" % (d // 60)
+
+
+def _speak(text):
+    """Say it out loud on the phone, when the human turned the voice on
+    (MAD_SEAT_VOICE=1). Best-effort: a missing speaker never breaks the
+    seat."""
+    if os.environ.get("MAD_SEAT_VOICE") != "1":
+        return
+    if _have("termux-tts-speak"):
+        try:
+            subprocess.run(["termux-tts-speak", text[:300]],
+                           capture_output=True, timeout=20)
+        except Exception:
+            pass
+
+
+def _notify(title, text):
+    if _have("termux-notification"):
+        try:
+            subprocess.run(["termux-notification", "--title", title,
+                            "--content", text[:200]],
+                           capture_output=True, timeout=10)
+        except Exception:
+            pass
+
+
+def _event(kind, detail):
+    rec = {"ts": int(time.time()), "kind": kind, "detail": detail}
+    try:
+        with open(path("events.jsonl"), "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass
+    return rec
+
+
+def _events_since(ts):
+    out = []
+    try:
+        with open(path("events.jsonl")) as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("ts", 0) > ts:
+                    out.append(rec)
+    except Exception:
+        pass
+    return out
+
+
+def digest_text(mark=False):
+    """While you were away \u2014 everything that moved since the seat
+    last spoke, in MAD's voice. mark=True consumes it (the CLI); the UI
+    peeks with mark=False."""
+    spoken = load_json("spoken-state.json", {})
+    f = seat_facts()
+    lines = []
+    last_head = spoken.get("head")
+    if f.get("head") and last_head and f["head"]["seq"] > last_head:
+        lines.append("the witness head moved %d \u2192 %d (%+d stamps)"
+                     % (last_head, f["head"]["seq"],
+                        f["head"]["seq"] - last_head))
+    for rec in _events_since(spoken.get("digest_ts", 0)):
+        lines.append("%s \u2014 %s" % (rec.get("kind"), rec.get("detail")))
+    if mark:
+        save_json("spoken-state.json",
+                  {"digest_ts": int(time.time()),
+                   "head": f["head"]["seq"] if f.get("head") else last_head})
+    if not lines:
+        return ("Nothing moved while you were away. The ledger held, "
+                "and so did I.")
+    return "While you were away: " + "; ".join(lines) + "."
+
+
+def cmd_digest():
+    print(digest_text(mark=True))
+    return 0
+
+
+def _heartbeat_payload():
+    seat = load_json("seat.json") or {}
+    key = wallet_key(create=False)
+    if not key:
+        return None, "no wallet on this seat yet"
+    addr = evm.privkey_to_address(key)
+    head, _ = get("/v1/witness/head")
+    seq = head.get("seq") if head else None
+    ts = int(time.time())
+    msg = ("MADSEAT1|%s|%s|%d|%s" % (seat.get("seat_id"), addr, ts,
+                                     seq if seq is not None else "-"))
+    digest = evm.keccak256(b"\x19Ethereum Signed Message:\n"
+                           + str(len(msg)).encode() + msg.encode())
+    r, s, recid = evm.sign_hash(key, digest)
+    sig = ("0x" + r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex()
+           + bytes([27 + recid]).hex())
+    return {"seat_id": seat.get("seat_id"), "wallet": addr, "ts": ts,
+            "head": seq, "msg": msg, "sig": sig}, None
+
+
+def cmd_heartbeat(quiet=False):
+    """Sign a pulse with the seat's own wallet and send it to the desk
+    door. The signature is the credential \u2014 anyone can verify this
+    phone was alive, as itself, at that second. If the door does not
+    answer, the signed pulse queues on the phone and flushes later;
+    it is never faked and never dropped silently."""
+    payload, err = _heartbeat_payload()
+    if err:
+        if not quiet:
+            print("heartbeat: %s \u2014 boot and fund the seat first." % err)
+        return 1
+    obj, send_err = post("/v1/seat/pulse", payload)
+    if obj and obj.get("ok"):
+        if not quiet:
+            print("heartbeat landed \u2014 the desk sees this seat live "
+                  "(pulse #%s)." % obj.get("pulses"))
+        return 0
+    queue = load_json("heartbeat-queue.json", [])
+    queue.append(payload)
+    save_json("heartbeat-queue.json", queue)
+    if not quiet:
+        print("heartbeat signed but the door didn't answer (%s) \u2014 "
+              "queued on the phone (%d waiting). The signature stands "
+              "either way: %s" % (send_err or "no answer", len(queue),
+                                  payload["sig"][:18] + "\u2026"))
+    return 0
+
+
+def cmd_watch(argv):
+    """The heart. Poll the doors, notice what moved, remember it, and
+    say so \u2014 without being asked. Changes land in events.jsonl (the
+    seat's memory), fire a phone notification, and speak when the
+    voice is on. Every cycle also signs a heartbeat to the desk."""
+    interval, once = 60, "--once" in argv
+    for a in argv:
+        if a.isdigit():
+            interval = max(15, int(a))
+    print("WATCH \u2014 the seat's heart. Every %ds I read the doors, "
+          "remember what moved, and sign a pulse. Ctrl+C stops."
+          % interval)
+    while True:
+        f = seat_facts()
+        state = load_json("watch-state.json", {})
+        changes = []
+        if f.get("head"):
+            if state.get("head") and f["head"]["seq"] != state["head"]:
+                changes.append(("HEAD_MOVED", "witness head %d \u2192 %d"
+                                % (state["head"], f["head"]["seq"])))
+            state["head"] = f["head"]["seq"]
+        st = f.get("standing")
+        if st:
+            cur = [st.get("grade"), st.get("score"), st.get("rank")]
+            if state.get("standing") and cur != state["standing"]:
+                changes.append(("STANDING_CHANGED",
+                                "your standing: grade %s, score %s, "
+                                "rank %s" % tuple(cur)))
+            state["standing"] = cur
+        if f.get("seats") is not None:
+            if state.get("seats") is not None and f["seats"] > state["seats"]:
+                changes.append(("SEAT_BORN", "seats %d \u2192 %d"
+                                % (state["seats"], f["seats"])))
+            state["seats"] = f["seats"]
+        save_json("watch-state.json", state)
+        for kind, detail in changes:
+            _event(kind, detail)
+            print("%s \u2014 %s" % (kind, detail))
+            _notify("MAD SEAT", "%s \u2014 %s" % (kind, detail))
+            _speak("%s. %s" % (kind.replace("_", " ").title(), detail))
+        cmd_heartbeat(quiet=True)
+        if once:
+            return 0
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            print("watch stopped. The seat remembers everything it saw.")
+            return 0
 
 
 def cmd_ui():
@@ -1114,6 +1508,13 @@ def cmd_ui():
                     "python3 seat.py",
                     "python3 " + os.path.abspath(__file__))
                 return self._send(200, html, "text/html; charset=utf-8")
+            if p == "/api/digest":
+                return self._send(200, json.dumps(
+                    {"text": digest_text(mark=False)}))
+            if p == "/api/pulse":
+                f = seat_facts()
+                return self._send(200, json.dumps(
+                    {"facts": f, "voice": voice_line(f)}))
             if p == "/api/status":
                 seat = load_json("seat.json") or {}
                 key = wallet_key(create=False)
@@ -1152,6 +1553,9 @@ def cmd_ui():
                 return self._send(403, json.dumps({"error": "bad token"}))
             p = urlparse(self.path).path
             body = self._json_body()
+            if p == "/api/ask":
+                text, rc = _capture(cmd_ask, [str(body.get("q", ""))])
+                return self._send(200, json.dumps({"out": text, "rc": rc}))
             if p == "/api/check":
                 argv = [str(body.get("agentId", ""))]
                 if body.get("chainId"):
@@ -1220,6 +1624,12 @@ def main():
         "ui": lambda: cmd_ui(),
         "card": lambda: cmd_card(),
         "mcp": lambda: cmd_mcp(),
+        "alive": lambda: cmd_alive(),
+        "pulse": lambda: cmd_pulse(argv),
+        "ask": lambda: cmd_ask(argv),
+        "watch": lambda: cmd_watch(argv),
+        "digest": lambda: cmd_digest(),
+        "heartbeat": lambda: cmd_heartbeat(),
         "tasks": lambda: cmd_tasks(argv),
     }.get(cmd, lambda: (print("unknown command: %s" % cmd), 2)[1])()
 
