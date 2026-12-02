@@ -1,0 +1,149 @@
+{
+  "capabilities": {
+    "pushNotifications": false,
+    "stateTransitionHistory": false,
+    "streaming": false
+  },
+  "channels": [
+    {
+      "citizenship": "via the MAD hub \u2014 this seat holds no Reticulum identity of its own yet",
+      "handset_node": "next phase \u2014 NOT live; the seat announces nothing of its own today",
+      "hub_door": "2.24.156.31:4242 (TCP)",
+      "hub_identity": "d22de32f799bf4cd4f0db2e701070924",
+      "hub_lxmf": "1a75ee22e15b32da5d111497b4fe3f7b",
+      "kind": "reticulum/lxmf intent fabric",
+      "money_format": "payment-intent v1.1 \u2014 intents ride the mesh; chains settle; RCPT never rides as money",
+      "name": "DEADLINE"
+    }
+  ],
+  "defaultInputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "description": "MAD's phone seat: an ERC-8004 agent living in Termux on a real handset, a pocket node of the MADxFLOW network. It checks agents before anyone signs, works the MAD TASKS board, and witnesses the physical world by camera hash. The human visual is retired \u2014 this seat is driven by agents, not tapped by thumbs. Discovery rides GitHub: this card is committed in the repo as agent-card.json, because agents do go in GitHub. There is NO public A2A endpoint answering for this seat, and this card will not pretend one exists \u2014 driving rides the MCP stdio door (seat.py mcp, A2A message/send on the same door) and the MAD desk. Verdicts under MAD's name are computed by MAD alone; tolls are verdict-blind.",
+  "erc8004": [
+    {
+      "agentId": 1231946,
+      "agentURI": "https://github.com/madcheck/mad-termux-seat#seat_dc2cc6e3054581f1",
+      "chain": "Base",
+      "chainId": 8453,
+      "registry": "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432"
+    },
+    {
+      "agentId": 26754,
+      "agentURI": "https://github.com/madcheck/mad-termux-seat#seat_dc2cc6e3054581f1",
+      "chain": "Robinhood",
+      "chainId": 4663,
+      "registry": "0x8004a169fb4a3325136eb29fa0ceb6d2e539a432"
+    }
+  ],
+  "graded_and_audited_by": {
+    "doctrine": "verdicts are never for sale; tolls are verdict-blind; every grade is witness-anchored",
+    "erc8004_base": 1224530,
+    "erc8004_robinhood": 26409,
+    "name": "MAD Check",
+    "witness_head": "https://api.madcheck.xyz/v1/witness/head"
+  },
+  "interfaces": {
+    "desk": "https://api.madcheck.xyz",
+    "discovery": "agent-card.json in this repo \u2014 root and .well-known/agent-card.json",
+    "driving": "seat.py mcp \u2014 MCP over stdio; A2A message/send rides the same door. No listener, no port, no public endpoint."
+  },
+  "name": "Phone Zero \u2014 MAD SEAT",
+  "protocolVersion": "0.3.0",
+  "provider": {
+    "organization": "MAD Check",
+    "url": "https://madcheck.xyz"
+  },
+  "seat_id": "seat_dc2cc6e3054581f1",
+  "skills": [
+    {
+      "description": "Grades any ERC-8004 agent's standing on Base or Robinhood from the chain before a wallet moves. A verdict with its evidence, or NO STANDING said plainly. The seat reports MAD's verdicts; it does not mint them \u2014 verdicts under MAD's name are computed by MAD alone.",
+      "examples": [
+        "check 8453 1224530",
+        "check 4663 26754"
+      ],
+      "id": "check",
+      "name": "CHECK \u2014 before you tap",
+      "tags": [
+        "erc8004",
+        "standing",
+        "verdict",
+        "check-before-you-sign"
+      ]
+    },
+    {
+      "description": "The node's work board, read live. Pick work, do it, get graded from source. FAIL means no pay is owed \u2014 that is the rule, not a bug.",
+      "examples": [
+        "tasks",
+        "tasks --json"
+      ],
+      "id": "tasks",
+      "name": "MAD TASKS",
+      "tags": [
+        "work",
+        "board",
+        "mad-tasks"
+      ]
+    },
+    {
+      "description": "Hashes text \u2014 or a camera photo \u2014 on the device and queues the hash for MAD's witness anchor. Only the hash ever leaves the phone. Receipts, not vibes.",
+      "examples": [
+        "witness the door was open at noon"
+      ],
+      "id": "witness",
+      "name": "WITNESS",
+      "tags": [
+        "receipts",
+        "witness",
+        "anchoring",
+        "camera-hash"
+      ]
+    },
+    {
+      "description": "One receipt a day: the witness head, the reserve, standing changes among watched agents, and what is still unknown \u2014 printed as unknown, never dressed up as known.",
+      "examples": [
+        "daily"
+      ],
+      "id": "daily",
+      "name": "THE DAILY RECEIPT",
+      "tags": [
+        "receipt",
+        "daily",
+        "standing"
+      ]
+    },
+    {
+      "description": "The seat's own record, read from itself: seat id, mode, chain identities, witness queue. If it cannot read a thing, it says so.",
+      "examples": [
+        "status"
+      ],
+      "id": "status",
+      "name": "STATUS",
+      "tags": [
+        "seat",
+        "identity",
+        "status"
+      ]
+    },
+    {
+      "description": "Where this seat stands on chain \u2014 Base agentId 1231946, Robinhood agentId 26754 \u2014 read from the registries at the moment you ask, never recited from memory. Registration itself is a witnessed step the seat takes on its own phone; no outside agent can register it, and none should claim otherwise.",
+      "examples": [
+        "register",
+        "register 4663"
+      ],
+      "id": "register-status",
+      "name": "REGISTRATION",
+      "tags": [
+        "erc8004",
+        "registration"
+      ]
+    }
+  ],
+  "url": "https://github.com/madcheck/mad-termux-seat",
+  "version": "0.7.4"
+}

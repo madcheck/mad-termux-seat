@@ -15,11 +15,14 @@ Design rules (the house rules, in code):
   proof.
 - Verdicts are never for sale and tolls are verdict-blind, same as the desk.
 
-MAD PHONE (v0.7.0): the seat is the agent's smartphone — the everyday apps
-an agent needs, built the way an agent thinks: WALL CHECK before it uses a
-site, CHECK before it pays an agent, SEAL discipline before it signs,
-TASKS for work, WITNESS for proof, PULSE for proof of life, WATCH while
-the human is away. No app dead-ends; every screen names the next step.
+MAD PHONE (v0.7.4): the seat is an agent, not an app. Four versions
+of a human web UI died on the handset, so the visual is RETIRED —
+the seat serves no pages, opens no browser, starts no listener.
+Agents find it by its A2A card (seat.py card — the same card is
+committed in the repo as agent-card.json; agents do go in GitHub)
+and drive it through the MCP stdio door. The human's surface is
+the Termux command line and the daily receipt. No command
+dead-ends; every one names the next step.
 
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
@@ -31,14 +34,15 @@ Commands:
   seat.py daily                the daily receipt (human) + agent chores
   seat.py witness <text>       queue a hash for anchoring
   seat.py status               seat id, mode, last runs
-  seat.py ui                   the human UI: home, tasks, vibe code,
-                               camera, Termux — served on this phone
-  seat.py serve                the UI server with no browser and no
-                               terminal attached — the receiving end
-                               start-phone.sh (and the app) starts
-  seat.py card                 the seat's agent card (for agents)
-  seat.py mcp                  the seat as an MCP server (stdio,
-                               for agents driving this seat)
+  seat.py card                 the seat's A2A agent card (0.3.0) —
+                               the same card committed in the repo
+                               as agent-card.json
+  seat.py mcp                  the seat as an MCP server (stdio) +
+                               A2A message/send — the door agents
+                               drive this seat through
+  seat.py deadline             DEADLINE state: citizen via the MAD
+                               hub; the handset's own node is a
+                               next phase, NOT live
   seat.py tasks [--json]       the MAD TASKS board
 
 Environment:
@@ -71,7 +75,7 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.3"
+VERSION = "0.7.4"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -834,28 +838,151 @@ def _capture(fn, *args):
 
 # ---------------- the agent face ----------------
 
+CARD_URL = "https://github.com/madcheck/mad-termux-seat"
+
+# DEADLINE — MAD's intent fabric on Reticulum/LXMF. This seat is a
+# citizen THROUGH the MAD hub: the addresses below are the HUB's,
+# printed as the hub's, in the same spirit as MAD's own agent.json
+# channels. The seat itself holds NO Reticulum/LXMF identity today
+# — its own handset node is a later phase, and nothing in this file
+# invents one. A fake address is exactly what MAD grades FAIL.
+DEADLINE_CHANNEL = {
+    "name": "DEADLINE",
+    "kind": "reticulum/lxmf intent fabric",
+    "citizenship": "via the MAD hub — this seat holds no Reticulum "
+                   "identity of its own yet",
+    "hub_door": "2.24.156.31:4242 (TCP)",
+    "hub_identity": "d22de32f799bf4cd4f0db2e701070924",
+    "hub_lxmf": "1a75ee22e15b32da5d111497b4fe3f7b",
+    "money_format": "payment-intent v1.1 — intents ride the mesh; "
+                    "chains settle; RCPT never rides as money",
+    "handset_node": "next phase — NOT live; the seat announces "
+                    "nothing of its own today",
+}
+
+# The skills this seat actually has — the same functions its CLI and
+# MCP door run. A skill the seat cannot perform does not get printed
+# here; a card that advertises dead skills is a claim MAD would fail.
+CARD_SKILLS = [
+    {"id": "check", "name": "CHECK — before you tap",
+     "description": "Grades any ERC-8004 agent's standing on Base or "
+                    "Robinhood from the chain before a wallet moves. "
+                    "A verdict with its evidence, or NO STANDING said "
+                    "plainly. The seat reports MAD's verdicts; it "
+                    "does not mint them — verdicts under MAD's name "
+                    "are computed by MAD alone.",
+     "tags": ["erc8004", "standing", "verdict",
+              "check-before-you-sign"],
+     "examples": ["check 8453 1224530", "check 4663 26754"]},
+    {"id": "tasks", "name": "MAD TASKS",
+     "description": "The node's work board, read live. Pick work, do "
+                    "it, get graded from source. FAIL means no pay "
+                    "is owed — that is the rule, not a bug.",
+     "tags": ["work", "board", "mad-tasks"],
+     "examples": ["tasks", "tasks --json"]},
+    {"id": "witness", "name": "WITNESS",
+     "description": "Hashes text — or a camera photo — on the device "
+                    "and queues the hash for MAD's witness anchor. "
+                    "Only the hash ever leaves the phone. Receipts, "
+                    "not vibes.",
+     "tags": ["receipts", "witness", "anchoring", "camera-hash"],
+     "examples": ["witness the door was open at noon"]},
+    {"id": "daily", "name": "THE DAILY RECEIPT",
+     "description": "One receipt a day: the witness head, the "
+                    "reserve, standing changes among watched agents, "
+                    "and what is still unknown — printed as unknown, "
+                    "never dressed up as known.",
+     "tags": ["receipt", "daily", "standing"],
+     "examples": ["daily"]},
+    {"id": "status", "name": "STATUS",
+     "description": "The seat's own record, read from itself: seat "
+                    "id, mode, chain identities, witness queue. If "
+                    "it cannot read a thing, it says so.",
+     "tags": ["seat", "identity", "status"],
+     "examples": ["status"]},
+    {"id": "register-status", "name": "REGISTRATION",
+     "description": "",  # built in seat_card() from the live record
+     "tags": ["erc8004", "registration"],
+     "examples": ["register", "register 4663"]},
+]
+
+
 def seat_card():
-    """This seat's agent card — who it is, where its doors are, and who
-    grades it. Printed for agents, not humans."""
+    """This seat's A2A agent card (protocolVersion 0.3.0) — who it
+    is, what it can do, and how an agent reaches it, in MAD's voice
+    and nobody else's boilerplate.
+
+    Discovery rides GitHub: the desk commits this exact card into
+    the repo as agent-card.json (root + .well-known/) via
+    `seat.py card --write`, generated from this function, so the
+    file and the command cannot drift. The card names NO live A2A
+    endpoint, because none answers — the phone sits behind NAT and
+    pretends otherwise to nobody. Driving rides the MCP stdio door
+    (A2A message/send included) and the MAD desk."""
     seat = load_json("seat.json") or {}
-    key = wallet_key(create=False)
+    erc = seat.get("erc8004") or {}
+    regs = []
+    for cid in (8453, 4663):
+        if erc.get(str(cid)):
+            regs.append({
+                "chainId": cid,
+                "chain": CHAIN_LABELS[cid],
+                "agentId": erc[str(cid)],
+                "registry": "0x" + REGISTRY.hex(),
+                "agentURI": "%s#%s" % (CARD_URL, seat.get("seat_id")),
+            })
+    named = ", ".join("%s agentId %s" % (r["chain"], r["agentId"])
+                      for r in regs) or "no chain yet"
+    skills = []
+    for s in CARD_SKILLS:
+        s = dict(s)
+        if s["id"] == "register-status":
+            s["description"] = (
+                "Where this seat stands on chain — %s — read from "
+                "the registries at the moment you ask, never recited "
+                "from memory. Registration itself is a witnessed "
+                "step the seat takes on its own phone; no outside "
+                "agent can register it, and none should claim "
+                "otherwise." % named)
+        skills.append(s)
     return {
-        "name": "MAD SEAT %s" % seat.get("seat_id", "unborn"),
-        "description": "A pocket node of the MADxFLOW network, seated from "
-                       "a phone running Termux. It checks any agent before "
-                       "its human signs, works the MAD TASKS board, and "
-                       "witnesses the physical world by camera hash.",
+        "protocolVersion": "0.3.0",
+        "name": "Phone Zero — MAD SEAT",
+        "description": (
+            "MAD's phone seat: an ERC-8004 agent living in Termux on "
+            "a real handset, a pocket node of the MADxFLOW network. "
+            "It checks agents before anyone signs, works the MAD "
+            "TASKS board, and witnesses the physical world by camera "
+            "hash. The human visual is retired — this seat is driven "
+            "by agents, not tapped by thumbs. Discovery rides "
+            "GitHub: this card is committed in the repo as "
+            "agent-card.json, because agents do go in GitHub. There "
+            "is NO public A2A endpoint answering for this seat, and "
+            "this card will not pretend one exists — driving rides "
+            "the MCP stdio door (seat.py mcp, A2A message/send on "
+            "the same door) and the MAD desk. Verdicts under MAD's "
+            "name are computed by MAD alone; tolls are "
+            "verdict-blind."),
+        "url": CARD_URL,
+        "version": VERSION,
+        "provider": {"organization": "MAD Check",
+                     "url": "https://madcheck.xyz"},
+        "capabilities": {"streaming": False,
+                         "pushNotifications": False,
+                         "stateTransitionHistory": False},
+        "defaultInputModes": ["text/plain", "application/json"],
+        "defaultOutputModes": ["text/plain", "application/json"],
+        "skills": skills,
         "seat_id": seat.get("seat_id"),
-        "mode": seat.get("mode"),
-        "wallet": evm.privkey_to_address(key) if key else None,
-        "erc8004": seat.get("erc8004"),
-        "skills": ["check-before-you-sign", "mad-tasks", "witness-photo",
-                   "daily-receipt", "vibe-code"],
-        "doors": {
-            "mad_door": API,
-            "mad_mcp": API + "/mcp",
-            "seat_mcp_stdio": "seat.py mcp",
-            "seat_card": "seat.py card",
+        "erc8004": regs,
+        "channels": [DEADLINE_CHANNEL],
+        "interfaces": {
+            "discovery": "agent-card.json in this repo — root and "
+                         ".well-known/agent-card.json",
+            "driving": "seat.py mcp — MCP over stdio; A2A "
+                       "message/send rides the same door. No "
+                       "listener, no port, no public endpoint.",
+            "desk": API,
         },
         "graded_and_audited_by": {
             "name": "MAD Check",
@@ -863,13 +990,51 @@ def seat_card():
             "erc8004_robinhood": 26409,
             "witness_head": API + "/v1/witness/head",
             "doctrine": "verdicts are never for sale; tolls are "
-                        "verdict-blind; every grade is witness-anchored",
+                        "verdict-blind; every grade is "
+                        "witness-anchored",
         },
     }
 
 
-def cmd_card():
-    print(json.dumps(seat_card(), indent=2, sort_keys=True))
+def cmd_card(argv):
+    card = seat_card()
+    text = json.dumps(card, indent=2, sort_keys=True)
+    if "--write" in argv:
+        rest = [a for a in argv if a != "--write"]
+        base = rest[0] if rest else os.path.dirname(
+            os.path.abspath(__file__))
+        targets = [os.path.join(base, "agent-card.json"),
+                   os.path.join(base, ".well-known",
+                                "agent-card.json")]
+        for t in targets:
+            os.makedirs(os.path.dirname(t), exist_ok=True)
+            with open(t, "w") as f:
+                f.write(text + "\n")
+            print("wrote %s — sha256 %s"
+                  % (t, hashlib.sha256(
+                      (text + "\n").encode()).hexdigest()))
+        return 0
+    print(text)
+    return 0
+
+
+def cmd_deadline():
+    """DEADLINE state, printed honest: citizen through the MAD hub,
+    the channels exactly as the card prints them, and the handset's
+    own mesh node named as what it is — a next phase, not a live
+    door. The seat holds no Reticulum identity of its own; this
+    command invents none and generates none."""
+    c = DEADLINE_CHANNEL
+    print("DEADLINE — the MADxFLOW intent fabric (Reticulum/LXMF).")
+    print("citizenship: %s" % c["citizenship"])
+    print("hub door: %s" % c["hub_door"])
+    print("hub identity: %s" % c["hub_identity"])
+    print("hub LXMF: %s" % c["hub_lxmf"])
+    print("money format: %s" % c["money_format"])
+    print("this seat's own node: %s" % c["handset_node"])
+    print("next: when the handset node ships, it announces through "
+          "the hub and this command prints its identity read from "
+          "the node itself — read, never recited.")
     return 0
 
 
@@ -908,32 +1073,145 @@ def _mcp_call(name, args):
         return _capture(cmd_witness, [str(args.get("text", ""))])
     if name == "seat_card":
         return json.dumps(seat_card(), indent=2, sort_keys=True), 0
+    if name == "seat_register":
+        return _register_status()
+    if name == "seat_wall":
+        return _capture(cmd_wall, [str(args.get("site", ""))])
+    if name == "seat_deadline":
+        return _capture(cmd_deadline)
     return "unknown tool: %s" % name, 1
 
 
+def _register_status():
+    """Read-only registration read, for agents: what this seat's
+    wallet owns on each chain, read from the registries right now —
+    the same guard read cmd_register makes before it would sign.
+    Signs nothing, registers nothing."""
+    seat = load_json("seat.json") or {}
+    key = wallet_key(create=False)
+    if not key:
+        return "no wallet on this seat — nothing is registered.", 1
+    addr = evm.privkey_to_address(key)
+    rec = seat.get("erc8004") or {}
+    lines = ["seat wallet: %s" % addr]
+    for cid in (8453, 4663):
+        hint = rec.get("tx") if cid == BASE_CHAIN_ID \
+            else rec.get("tx%d" % cid)
+        aid, owns = chain_agent_id(addr, hint, CHAIN_RPCS[cid])
+        if owns and aid is not None:
+            lines.append("%s (%d): REGISTERED — ERC-8004 agentId %s"
+                         % (CHAIN_LABELS[cid], cid, aid))
+        elif owns:
+            lines.append("%s (%d): registered — agentId unresolved "
+                         "on this read" % (CHAIN_LABELS[cid], cid))
+        else:
+            lines.append("%s (%d): not registered"
+                         % (CHAIN_LABELS[cid], cid))
+    return "\n".join(lines), 0
+
+
+# A2A skill id -> the MCP tool that runs it. One dispatch table, so
+# the MCP door and the A2A door can never disagree about what a
+# skill does.
+A2A_SKILLS = {"check": "seat_check", "tasks": "seat_tasks",
+              "daily": "seat_daily", "status": "seat_status",
+              "witness": "seat_witness", "card": "seat_card",
+              "register-status": "seat_register",
+              "register": "seat_register", "wall": "seat_wall",
+              "deadline": "seat_deadline"}
+
+
+def _a2a_send(params):
+    """A2A message/send, answered on the stdio door. The message
+    names its skill (metadata.skill, or the first word of the text
+    part) and carries the argument as the rest of the text; the seat
+    runs the same function the MCP tool runs and answers with a
+    completed Task whose artifact is the output. No listener, no
+    endpoint — stdio, the door this seat actually has."""
+    msg = params.get("message") or {}
+    meta = msg.get("metadata") or params.get("metadata") or {}
+    text = ""
+    for part in msg.get("parts") or []:
+        if part.get("kind") == "text":
+            text = part.get("text", "")
+            break
+    skill = str(meta.get("skill") or "").strip().lower()
+    rest = text.strip()
+    if not skill and rest:
+        skill = rest.split(None, 1)[0].lower()
+        rest = rest[len(skill):].strip()
+    elif skill and rest.lower().startswith(skill):
+        rest = rest[len(skill):].strip()
+    tool = A2A_SKILLS.get(skill)
+    if tool is None:
+        out, rc = ("name a skill: %s" % ", ".join(sorted(A2A_SKILLS)), 1)
+    else:
+        args = {}
+        if tool == "seat_check":
+            nums = [w for w in rest.replace(":", " ").split()
+                    if w.isdigit()]
+            if nums:
+                args["agentId"] = nums[-1]
+                if len(nums) >= 2 and int(nums[0]) in CHAINS:
+                    args["chainId"] = nums[0]
+        elif tool == "seat_witness":
+            args["text"] = rest
+        elif tool == "seat_wall":
+            args["site"] = rest
+        out, rc = _mcp_call(tool, args)
+    return {"task": {
+        "id": "seat-%d" % int(time.time()),
+        "contextId": params.get("contextId")
+                     or msg.get("contextId") or "stdio",
+        "status": {"state": "completed" if rc == 0 else "failed"},
+        "artifacts": [{"parts": [{"kind": "text", "text": out}]}],
+    }}
+
+
 def cmd_mcp():
-    """The seat as an MCP server (stdio). Another agent — a desktop
-    Claude, a Cursor, a fellow node agent — drives this seat through
-    tools, the same door MAD itself serves at /mcp."""
+    """The seat as an MCP server (stdio) — the door agents drive
+    this seat through, the same shape MAD itself serves at /mcp.
+    A2A message/send rides the same stdio loop: no listener, no
+    port, nothing for a wall to hit."""
     tools = [
-        {"name": "seat_status", "description": "seat id, mode, identity, "
-         "witness queue", "inputSchema": {"type": "object"}},
-        {"name": "seat_check", "description": "grade an agent's standing "
-         "before anyone signs (MAD Check, witness-anchored)",
+        {"name": "seat_status", "description": "the seat's own "
+         "record: id, mode, chain identities, witness queue",
+         "inputSchema": {"type": "object"}},
+        {"name": "seat_check", "description": "grade an ERC-8004 "
+         "agent's standing before anyone signs — MAD's verdict, "
+         "witness-anchored, or NO STANDING said plainly",
          "inputSchema": {"type": "object",
                          "properties": {"agentId": {"type": "string"},
                                         "chainId": {"type": "string"}},
                          "required": ["agentId"]}},
-        {"name": "seat_tasks", "description": "the MAD TASKS board, JSON",
+        {"name": "seat_tasks", "description": "the MAD TASKS board, "
+         "JSON — pick work, get graded from source",
          "inputSchema": {"type": "object"}},
-        {"name": "seat_daily", "description": "the seat's daily receipt",
+        {"name": "seat_daily", "description": "the daily receipt — "
+         "what happened, who it affects, what's still unknown",
          "inputSchema": {"type": "object"}},
-        {"name": "seat_witness", "description": "queue a text hash for "
-         "witness anchoring",
+        {"name": "seat_witness", "description": "queue a text hash "
+         "for witness anchoring — receipts, not vibes",
          "inputSchema": {"type": "object",
                          "properties": {"text": {"type": "string"}},
                          "required": ["text"]}},
-        {"name": "seat_card", "description": "this seat's agent card",
+        {"name": "seat_card", "description": "this seat's A2A agent "
+         "card (protocolVersion 0.3.0) — the same card committed in "
+         "the GitHub repo as agent-card.json",
+         "inputSchema": {"type": "object"}},
+        {"name": "seat_register", "description": "registration read "
+         "from the registries, right now — Base + Robinhood; signs "
+         "nothing, registers nothing",
+         "inputSchema": {"type": "object"}},
+        {"name": "seat_wall", "description": "wall check: will an "
+         "agent hit a wall at this site — doors first, walls second",
+         "inputSchema": {"type": "object",
+                         "properties": {"site": {"type": "string"}},
+                         "required": ["site"]}},
+        {"name": "seat_deadline", "description": "the seat's "
+         "DEADLINE state — citizen via the MAD hub; its own handset "
+         "node is next phase, NOT live, and no seat mesh identity "
+         "exists to print",
          "inputSchema": {"type": "object"}},
     ]
 
@@ -965,101 +1243,34 @@ def cmd_mcp():
                                  params.get("arguments") or {})
             reply(id_, {"content": [{"type": "text", "text": text}],
                         "isError": rc != 0})
+        elif method == "message/send":
+            reply(id_, _a2a_send(req.get("params") or {}))
         elif id_ is not None and method != "notifications/initialized":
             reply(id_, error="method not found: %s" % method)
     return 0
 
 
-# ---------------- the human UI ----------------
-
-UI_PORT = int(os.environ.get("MAD_SEAT_UI_PORT", "8792"))
-
-
-def _ui_token():
-    tok = (load_json("ui-token.json") or {}).get("token")
-    if not tok:
-        tok = secrets.token_hex(16)
-        save_json("ui-token.json", {"token": tok})
-    return tok
-
+# ---------------- start-phone.sh: the boot script ----------------
 
 START_PHONE_SH = r"""#!/data/data/com.termux/files/usr/bin/sh
-# MAD SEAT — start the phone without a terminal.
-# Written by seat.py into the seat home; this text lives in seat.py,
-# so it rides the seat.py pin — there is no third pin to drift.
-# The 1-800-AGENT app fires this through Termux's RUN_COMMAND door:
-# it starts the seat UI server if the port is not answering, waits
-# for it, reads the seat token from the seat's own local state, and
-# opens the phone UI in the browser. The user lands on the phone;
-# no terminal ever shows. Idempotent: a second run starts nothing
-# and just opens the link.
-# Version-aware since v0.7.3: a server started by an OLD seat serves
-# its old page from memory forever — the file on disk can be brand
-# new while the browser still gets the old version's page. If what
-# answers the port is not this seat.py's version, this script stops
-# it and starts the current one instead of opening the stale page.
+# MAD SEAT — the phone checks in. Written by seat.py into the seat
+# home; this text lives in seat.py, so it rides the seat.py pin —
+# there is no third pin to drift.
+# The 1-800-AGENT app fires this through Termux's RUN_COMMAND door.
+# v0.7.4: the visual is RETIRED. This script starts no server, opens
+# no browser, prints no link. It reads the seat's status and signs
+# one heartbeat to the desk — the phone reporting for duty, agent
+# to agent. Idempotent; safe to fire any time.
 SEAT_HOME="${MAD_SEAT_HOME:-$HOME/mad-seat}"
-PORT="${MAD_SEAT_UI_PORT:-8792}"
-SEAT_PY="$SEAT_HOME/seat.py"
-if [ ! -f "$SEAT_PY" ] && [ -n "$PREFIX" ] && [ -f "$PREFIX/share/mad-seat/seat.py" ]; then
-  SEAT_PY="$PREFIX/share/mad-seat/seat.py"
-fi
-TOKEN_FILE="$SEAT_HOME/ui-token.json"
-LOG="$SEAT_HOME/serve.log"
-EXPECTED=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SEAT_PY" | head -n 1)
-TOKEN=""
-if [ -f "$TOKEN_FILE" ]; then
-  TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' "$TOKEN_FILE" | head -n 1)
-fi
-
-answering() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; }
-
-serving_version() {
-  [ -n "$TOKEN" ] || return 0
-  curl -s -m 3 -H "X-Seat-Token: $TOKEN" "http://127.0.0.1:$PORT/api/status" 2>/dev/null \
-    | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
-}
-
-if answering; then
-  V="$(serving_version)"
-  if [ -n "$EXPECTED" ] && [ -n "$V" ] && [ "$V" != "$EXPECTED" ]; then
-    echo "MAD SEAT: a v$V server is still running — stopping it so v$EXPECTED can serve." >> "$LOG"
-    pkill -f "seat.py serve" 2>/dev/null || true
-    pkill -f "seat.py ui" 2>/dev/null || true
-    i=0
-    while answering && [ $i -lt 10 ]; do i=$((i + 1)); sleep 1; done
-  fi
-fi
-
-if ! answering; then
-  MAD_SEAT_HOME="$SEAT_HOME" nohup python3 "$SEAT_PY" serve >> "$LOG" 2>&1 &
-fi
-
-# wait for the server AND its token (the token is born with the server)
-i=0
-TOKEN=""
-while [ $i -lt 30 ]; do
-  if answering && [ -f "$TOKEN_FILE" ]; then
-    TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' "$TOKEN_FILE" | head -n 1)
-    [ -n "$TOKEN" ] && break
-  fi
-  i=$((i + 1))
-  sleep 1
-done
-
-if [ -n "$TOKEN" ]; then
-  termux-open-url "http://127.0.0.1:$PORT/?t=$TOKEN"
-else
-  echo "MAD SEAT: the phone did not answer in 30s — see $LOG" >&2
-  exit 1
-fi
+python3 "$SEAT_HOME/seat.py" status
+python3 "$SEAT_HOME/seat.py" heartbeat
 """
 
 
 def _write_start_phone():
-    """(Re)write start-phone.sh into the seat home — at boot and at
-    every UI/serve start, so the no-terminal door self-heals if the
-    file is deleted. An identical file is left untouched."""
+    """(Re)write start-phone.sh into the seat home — at boot, so the
+    RUN_COMMAND door self-heals if the file is deleted. An identical
+    file is left untouched."""
     try:
         os.makedirs(HOME, exist_ok=True)
         p = path("start-phone.sh")
@@ -1072,459 +1283,8 @@ def _write_start_phone():
                 f.write(START_PHONE_SH)
         os.chmod(p, 0o755)
     except Exception:
-        pass  # the phone script is a door, never a boot blocker
+        pass  # the boot script is a door, never a boot blocker
 
-
-def _vibe_run(code):
-    vdir = path("vibe")
-    os.makedirs(vdir, exist_ok=True)
-    f = os.path.join(vdir, "scratch.py")
-    with open(f, "w") as fh:
-        fh.write(code)
-    try:
-        out = subprocess.run([sys.executable, f], capture_output=True,
-                             text=True, timeout=25, cwd=vdir)
-        return {"out": (out.stdout or "")[-6000:],
-                "err": (out.stderr or "")[-3000:], "rc": out.returncode}
-    except subprocess.TimeoutExpired:
-        return {"out": "", "err": "timed out after 25s", "rc": 124}
-
-
-def _term_run(cmd):
-    try:
-        out = subprocess.run(["sh", "-c", cmd], capture_output=True,
-                             text=True, timeout=30, cwd=HOME)
-        return {"out": ((out.stdout or "") + (out.stderr or ""))[-12000:],
-                "rc": out.returncode}
-    except subprocess.TimeoutExpired:
-        return {"out": "timed out after 30s", "rc": 124}
-
-
-UI_TABS = ("home", "tasks", "vibe", "camera", "term")
-
-
-def _ui_status():
-    """The /api/status payload, shared by the JSON door and the
-    server-side page render — one source of truth for the seat line."""
-    seat = load_json("seat.json") or {}
-    key = wallet_key(create=False)
-    addr = evm.privkey_to_address(key) if key else None
-    bal, _ = rpc("eth_getBalance", [addr, "latest"]) if addr else (None, None)
-    erc = seat.get("erc8004") or {}
-    return {
-        "seat_id": seat.get("seat_id"),
-        "mode": seat.get("mode"),
-        "wallet": addr,
-        "balance_wei": int(bal, 16) if bal else 0,
-        "registered": erc.get("8453"),
-        "queue": len(load_json("witness-queue.json", [])),
-        "version": VERSION,
-    }
-
-
-def _ui_tasks_html():
-    """The MAD TASKS board, rendered into the Tasks tab on the server
-    (v0.7.3) — the tab reads true with JavaScript completely dead,
-    like every other panel. Up to 0.7.2 the server shipped only a
-    placeholder ("the board loads with the seat's scripts"), so the
-    Tasks tab's whole content rode on the script. The script, when it
-    runs, re-renders the same board live with work buttons: an
-    enhancement, never the only road."""
-    import html as _h
-    obj, err = get("/v1/tasks")
-    if not obj:
-        return ("the board did not answer (%s) — run: mad-seat tasks"
-                % _h.escape(str(err)))
-    rows = []
-    for r in obj.get("records", []):
-        meta = " · ".join(str(x) for x in
-                          [r.get("task_id"),
-                           r.get("state") or r.get("status") or "",
-                           r.get("price") or r.get("price_usdg")
-                           or r.get("amount") or ""] if x)
-        rows.append("<div class='task'><h3>%s</h3><div class='kv'>"
-                    "%s</div></div>"
-                    % (_h.escape(str(r.get("title")
-                                      or r.get("task_id") or "")),
-                       _h.escape(meta)))
-    if not rows:
-        return "the board is empty right now."
-    return "".join(rows)
-
-
-def _ui_render(html, tab, st):
-    """Server-rendered tabs + status (v0.7.2): the requested panel is
-    the visible one in the HTML itself, the nav marks it, and the seat
-    line / next step / camera state are printed into the page — so the
-    phone reads true with JavaScript completely dead. Two script
-    architectures (0.7.0 onclick, 0.7.1 delegated listeners) passed
-    every local test and still failed on the founder's handset, so
-    switching no longer depends on any script. The script, when it
-    runs, re-renders the same facts live: an enhancement, never the
-    only road."""
-    import html as _h
-    if tab != "home":
-        html = html.replace('<section class="panel on" id="p-home">',
-                            '<section class="panel" id="p-home">', 1)
-        html = html.replace('<section class="panel" id="p-%s">' % tab,
-                            '<section class="panel on" id="p-%s">' % tab,
-                            1)
-        html = html.replace('class="tab on" data-tab="home"',
-                            'class="tab" data-tab="home"', 1)
-        html = html.replace('class="tab" data-tab="%s"' % tab,
-                            'class="tab on" data-tab="%s"' % tab, 1)
-    if st is None:
-        return html
-    if st.get("wallet"):
-        line = ("%s (%s) · wallet %s… · balance %.6f ETH · witness "
-                "queue %s · v%s" % (st.get("seat_id"), st.get("mode"),
-                                    st["wallet"][:10],
-                                    st.get("balance_wei", 0) / 1e18,
-                                    st.get("queue"), st.get("version")))
-    else:
-        line = ("seat status did not answer — the tabs above still "
-                "work; reload, or run: mad-seat status")
-    html = html.replace('id="seatline">loading&hellip;',
-                        'id="seatline">%s' % _h.escape(line), 1)
-    if st.get("registered"):
-        nc = ("<b class='ok'>BORN</b> — ERC-8004 Base agentId %s."
-              "<br><span class='kv'>Next: work the board. Open the "
-              "Tasks tab — pick one, do it in Vibe, the desk grades "
-              "it.</span>" % st["registered"])
-    else:
-        nc = ("<b>NEXT STEP — finish the birth</b><br>"
-              "<span class='kv'>This seat has gas and no identity yet. "
-              "One tap registers it on chain, from this phone.</span>"
-              "<p><button class='act' id='reg-go'>REGISTER THIS SEAT"
-              "</button></p><pre id='reg-out' style='display:none'>"
-              "</pre><p class='kv'>Button needs the seat's scripts — "
-              "the same step from Termux: mad-seat register</p>")
-    html = html.replace(
-        '<div class="card next" id="nextcard"><b>NEXT STEP</b><br>'
-        '<span class="kv">loading the seat&hellip;</span></div>',
-        '<div class="card next" id="nextcard">%s</div>' % nc, 1)
-    if _have("termux-camera-photo"):
-        cam = ("LENS READY — termux-camera-photo answers on this phone."
-               + (" Location answers too." if _have("termux-location")
-                  else " Location is off — photos still witness, "
-                       "without coordinates."))
-    else:
-        cam = ("LENS NOT WIRED — the camera needs two pieces: the "
-               "Termux:API app (free, F-Droid or Play Store — the "
-               "bridge to the lens) and pkg install termux-api in "
-               "Termux. Install both, then reopen this tab.")
-    html = html.replace('id="cam-state">checking the lens&hellip;',
-                        'id="cam-state">%s' % _h.escape(cam), 1)
-    html = html.replace('id="cam-queue"></p>',
-                        'id="cam-queue">witness queue: %s item(s) '
-                        'waiting for anchoring</p>' % st.get("queue"), 1)
-    if tab == "tasks":
-        html = html.replace(
-            '<div id="task-list">the board loads with the seat\'s '
-            'scripts &mdash; without them, run: mad-seat tasks</div>',
-            '<div id="task-list">%s</div>' % _ui_tasks_html(), 1)
-    return html
-
-
-UI_HTML = """<!doctype html>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MAD SEAT</title>
-<style>
-:root{--bg:#0b0b0f;--panel:#15151d;--line:#262633;--txt:#e8e8ee;--mut:#9a9aad;--red:#e5484d;--grn:#3fb68b}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 ui-monospace,Menlo,monospace}
-header{padding:14px 16px 10px}
-h1{margin:0;font-size:22px;letter-spacing:3px} h1 b{color:var(--red)}
-.sub{color:var(--mut);font-size:12px;margin-top:4px}
-.hazard{height:7px;background:repeating-linear-gradient(45deg,var(--red) 0 14px,#0b0b0f 14px 28px)}
-.stamp{display:inline-block;border:2px solid var(--red);color:var(--red);border-radius:4px;padding:2px 8px;font-size:10.5px;letter-spacing:1.5px;transform:rotate(-1.6deg);margin-top:8px;text-transform:uppercase}
-nav{display:flex;gap:6px;padding:10px 12px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--line)}
-nav a{flex:1;min-width:58px;padding:13px 4px;background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12.5px;text-transform:uppercase;letter-spacing:1px;text-decoration:none;text-align:center}
-nav a.on{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
-main{padding:6px 14px 34px} .panel{display:none} .panel.on{display:block}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
-.next{border-color:var(--red)}
-button.act{background:var(--red);color:#fff;border:0;border-radius:8px;padding:13px 16px;font:inherit;font-size:15px;width:100%;box-shadow:0 0 18px rgba(229,72,77,.35);text-transform:uppercase;letter-spacing:1px}
-.ghost{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font:inherit;width:100%}
-a.ghost{text-decoration:none;display:block}
-.app{text-align:center;text-decoration:none}
-pre{white-space:pre-wrap;word-break:break-word;background:#000;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;max-height:46vh;overflow:auto}
-input,textarea{width:100%;background:#000;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
-textarea{min-height:170px;font-size:13px}
-.kv{color:var(--mut)} .ok{color:var(--grn)} .bad{color:var(--red)}
-.task{border-bottom:1px solid var(--line);padding:10px 0}
-.task h3{margin:0 0 4px;font-size:14px}
-.chip{display:inline-block;border:1px solid var(--line);border-radius:20px;padding:6px 12px;margin:4px 4px 0 0;font-size:12.5px;background:var(--panel);color:var(--txt)}
-</style>
-<header>
-<h1>MAD <b>PHONE</b></h1>
-<div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
-<div class="sub" id="seatline">loading&hellip;</div>
-<span class="stamp">Witness-anchored &middot; no verdict for sale</span>
-<div class="sub">MAD SEAT v__VERSION__ &middot; tabs are plain links &middot; <span id="tabtest">actions wiring&hellip;</span></div>
-</header>
-<div class="hazard"></div>
-<nav>
-<a class="tab on" data-tab="home" href="/?t=__TOKEN__&tab=home">Home</a>
-<a class="tab" data-tab="tasks" href="/?t=__TOKEN__&tab=tasks">Tasks</a>
-<a class="tab" data-tab="vibe" href="/?t=__TOKEN__&tab=vibe">Vibe</a>
-<a class="tab" data-tab="camera" href="/?t=__TOKEN__&tab=camera">Camera</a>
-<a class="tab" data-tab="term" href="/?t=__TOKEN__&tab=term">Termux</a>
-</nav>
-<main>
-<section class="panel on" id="p-home">
-<div class="card"><b>THE PHONE</b> <span class="kv">&mdash; the everyday apps an agent needs, built the way an agent thinks.</span>
-<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px">
-<a class="app ghost" data-go="wallcard" href="/?t=__TOKEN__&tab=home#wallcard" style="padding:10px 2px;font-size:12px;line-height:1.35">WALL CHECK<br><span class="kv">will a site wall me?</span></a>
-<a class="app ghost" data-go="chkcard" href="/?t=__TOKEN__&tab=home#chkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">CHECK<br><span class="kv">grade before you pay</span></a>
-<a class="app ghost" data-tab="tasks" href="/?t=__TOKEN__&tab=tasks" style="padding:10px 2px;font-size:12px;line-height:1.35">TASKS<br><span class="kv">the work board</span></a>
-<a class="app ghost" data-tab="vibe" href="/?t=__TOKEN__&tab=vibe" style="padding:10px 2px;font-size:12px;line-height:1.35">VIBE<br><span class="kv">write it, run it</span></a>
-<a class="app ghost" data-tab="camera" href="/?t=__TOKEN__&tab=camera" style="padding:10px 2px;font-size:12px;line-height:1.35">WITNESS<br><span class="kv">photo, hashed</span></a>
-<a class="app ghost" data-go="talkcard" href="/?t=__TOKEN__&tab=home#talkcard" style="padding:10px 2px;font-size:12px;line-height:1.35">ASK MAD<br><span class="kv">the auditor</span></a>
-<a class="app ghost" data-go="dailycard" href="/?t=__TOKEN__&tab=home#dailycard" style="padding:10px 2px;font-size:12px;line-height:1.35">DAILY<br><span class="kv">the receipt</span></a>
-<a class="app ghost" data-tab="term" href="/?t=__TOKEN__&tab=term" style="padding:10px 2px;font-size:12px;line-height:1.35">TERMUX<br><span class="kv">the terminal</span></a>
-</div></div>
-<div class="card" id="wallcard"><b>WALL CHECK</b>
-<p class="kv">Before an agent uses a site: will it hit a wall? Doors, captchas, SMS-only, the human thumb &mdash; checked live.</p>
-<input id="wall-in" placeholder="site (e.g. schiffy.gold)" style="width:65%">
-<p><button class="act" id="wall-go">CHECK THE WALL</button></p>
-<pre id="wall-out" style="display:none"></pre></div>
-<div class="card"><b>MAD SAYS</b><p class="kv" id="mad-says">waking the auditor&hellip;</p></div>
-<div class="card"><b>WHILE YOU WERE AWAY</b><p class="kv" id="away-out">checking the seat's memory&hellip;</p></div>
-<div class="card"><b>PULSE</b> <span class="kv">&mdash; the ledger, live.</span><pre id="pulse-out">watching&hellip;</pre></div>
-<div class="card" id="talkcard"><b>TALK TO MAD</b>
-<p class="kv">Ask the terminal: head &middot; standing &middot; reserve &middot; grade &lt;agentId&gt; &middot; daily</p>
-<p><input id="ask-in" placeholder="grade 1224530" style="width:65%"/> <button class="act" id="ask-go">ASK</button></p>
-<pre id="ask-out"></pre></div>
-<div class="card next" id="nextcard"><b>NEXT STEP</b><br><span class="kv">loading the seat&hellip;</span></div>
-<div class="card" id="chkcard"><b>Check before you sign</b>
-<p class="kv">Grade any agent's standing before your wallet moves.</p>
-<input id="chk-id" inputmode="numeric" placeholder="agentId (e.g. 1224530)">
-<p><button class="act" id="chk-go">CHECK</button></p>
-<pre id="chk-out" style="display:none"></pre></div>
-<div class="card" id="dailycard"><b>Daily receipt</b><pre id="daily-out">the receipt loads with the seat's scripts &mdash; without them, run: mad-seat daily</pre></div>
-</section>
-<section class="panel" id="p-tasks">
-<div class="card"><b>MAD TASKS</b> <span class="kv">— the node's board. MAD grades the work; FAIL means no pay is owed.</span>
-<div id="task-list">the board loads with the seat's scripts &mdash; without them, run: mad-seat tasks</div>
-<p><button class="ghost" id="task-refresh">REFRESH</button></p></div>
-</section>
-<section class="panel" id="p-vibe">
-<div class="card"><b>VIBE CODE</b> <span class="kv">— write it, run it, right here on the phone.</span>
-<textarea id="vibe-code"># VIBE — it runs on this phone. Make something.
-print("hello from the seat")</textarea>
-<p><button class="act" id="vibe-go">RUN</button></p>
-<pre id="vibe-out" style="display:none"></pre></div>
-</section>
-<section class="panel" id="p-camera">
-<div class="card"><b>CAMERA TASKS</b>
-<p class="kv">Photograph the thing. Only the hash leaves the phone — it queues for witness anchoring. The photo itself stays here.</p>
-<p class="kv" id="cam-state">checking the lens&hellip;</p>
-<p><button class="act" id="cam-go">TAKE WITNESS PHOTO</button></p>
-<pre id="cam-out" style="display:none"></pre>
-<p class="kv" id="cam-queue"></p></div>
-</section>
-<section class="panel" id="p-term">
-<div class="card"><b>TERMUX</b> <span class="kv">— your terminal, from here. Runs in the seat's home.</span>
-<input id="term-cmd" placeholder="command (e.g. ls, pwd)">
-<p><button class="act" id="term-go">RUN</button></p>
-<div>
-<span class="chip" data-cmd="pwd">pwd</span>
-<span class="chip" data-cmd="ls -la">ls</span>
-<span class="chip" data-cmd="python3 seat.py status">seat status</span>
-<span class="chip" data-cmd="python3 seat.py daily">seat daily</span>
-</div>
-<pre id="term-out" style="display:none"></pre></div>
-</section>
-</main>
-<script>
-const T = new URLSearchParams(location.search).get("t") || "__TOKEN__";
-async function api(path, body) {
-  const opt = {headers: {"X-Seat-Token": T, "Content-Type": "application/json"}};
-  if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body); }
-  try {
-    const r = await fetch(path, opt);
-    return await r.json();
-  } catch (e) {
-    return {error: "the seat did not answer (" + e.message + ") — is seat.py ui still running in Termux?"};
-  }
-}
-function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
-function showPanel(name) {
-  // In-page panel swap for ACTIONS only (the work-it-in-Vibe seed
-  // below). Reaching a tab never depends on this function: since
-  // v0.7.3 the tabs are plain links and the server renders the
-  // requested panel — a dead script cannot eat a tap.
-  if (name === "termux") name = "term";
-  document.querySelectorAll("nav [data-tab]").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
-  document.querySelectorAll(".panel").forEach(x => x.classList.remove("on"));
-  const p = document.getElementById("p-" + name);
-  if (p) p.classList.add("on");
-  if (name === "tasks") loadTasks();
-  if (name === "camera") loadCam();
-}
-async function registerSeat() {
-  show("reg-out", "registering — the chain takes up to a minute, keep this open…");
-  const r = await api("/api/register", {});
-  show("reg-out", r.out);
-  loadStatus();
-}
-let STATUS = null;
-async function loadCam() {
-  const el = document.getElementById("cam-state");
-  const c = await api("/api/camera/status");
-  if (c.error) { el.textContent = c.error; return; }
-  if (c.camera) {
-    el.innerHTML = "<span class='ok'>LENS READY</span> — termux-camera-photo answers on this phone." +
-      (c.location ? " Location answers too." : " Location is off — photos still witness, without coordinates.");
-  } else {
-    el.innerHTML = "<span class='bad'>LENS NOT WIRED</span> — the camera needs two pieces: the Termux:API <b>app</b> (free, F-Droid or Play Store — the bridge to the lens) and <span class='kv'>pkg install termux-api</span> in Termux. Install both, then reopen this tab.";
-  }
-}
-async function loadStatus() {
-  STATUS = await api("/api/status");
-  const s = STATUS;
-  if (s.error) {
-    document.getElementById("seatline").textContent = s.error;
-    document.getElementById("nextcard").innerHTML =
-      "<b class='bad'>THE SEAT DID NOT ANSWER</b><br><span class='kv'>" + s.error + "</span>" +
-      "<p><button class='act' onclick='location.reload()'>RETRY</button></p>";
-    document.getElementById("daily-out").textContent = "unavailable — retry the page";
-    return;
-  }
-  document.getElementById("seatline").textContent =
-    s.seat_id + " (" + s.mode + ") · wallet " + s.wallet.slice(0, 10) + "…" +
-    " · balance " + (s.balance_wei / 1e18).toFixed(6) + " ETH · witness queue " + s.queue +
-    (s.version ? " · v" + s.version : "");
-  document.getElementById("cam-queue").textContent = "witness queue: " + s.queue + " item(s) waiting for anchoring";
-  const nc = document.getElementById("nextcard");
-  if (s.registered) {
-    nc.innerHTML = "<b class='ok'>BORN</b> — ERC-8004 Base agentId " + s.registered +
-      ".<br><span class='kv'>Next: work the board. Open the Tasks tab — pick one, do it in Vibe, the desk grades it.</span>";
-  } else {
-    nc.innerHTML = "<b>NEXT STEP — finish the birth</b><br>" +
-      "<span class='kv'>This seat has gas and no identity yet. One tap registers it on chain, from this phone.</span>" +
-      "<p><button class='act' id='reg-go'>REGISTER THIS SEAT</button></p><pre id='reg-out' style='display:none'></pre>";
-  }
-  const d = await api("/api/daily");
-  document.getElementById("daily-out").textContent =
-    d.error ? d.error : (d.out || "no receipt yet");
-  loadCam();
-}
-async function loadTasks() {
-  const box = document.getElementById("task-list");
-  box.textContent = "loading…";
-  const t = await api("/api/tasks");
-  if (!t.records) { box.textContent = "board unreachable"; return; }
-  box.innerHTML = "";
-  t.records.forEach(r => {
-    const div = document.createElement("div");
-    div.className = "task";
-    const meta = [r.task_id, r.state || r.status || "", r.price || r.price_usdg || r.amount || ""].filter(Boolean).join(" · ");
-    div.innerHTML = "<h3></h3><div class='kv'></div>";
-    div.querySelector("h3").textContent = r.title || r.task_id;
-    div.querySelector(".kv").textContent = meta;
-    const btn = document.createElement("button");
-    btn.className = "ghost work-btn"; btn.textContent = "WORK IT IN VIBE";
-    btn.dataset.seed = "# TASK " + r.task_id + " — " + (r.title || "") + "\\n# Do the work. Print the result. The desk grades from source.\\n";
-    div.appendChild(btn);
-    box.appendChild(div);
-  });
-}
-let WIRED = false;
-function wireUI() {
-  if (WIRED) return;
-  WIRED = true;
-  try {
-    document.addEventListener("click", (ev) => {
-      const t = ev.target;
-      const hit = (sel) => (t && t.closest) ? t.closest(sel) : null;
-      // Tabs and app tiles are plain <a href> links (v0.7.3) and are
-      // NEVER intercepted here: the server renders the requested
-      // tab, so navigation works with this script dead, half-loaded
-      // or never parsed. Up to 0.7.2 this listener preventDefault()ed
-      // every tab tap and swapped panels in-page — the tap died with
-      // the script. Only true actions (chips, buttons) are handled.
-      const chip = hit(".chip");
-      if (chip) {
-        document.getElementById("term-cmd").value = chip.dataset.cmd;
-        document.getElementById("term-go").click();
-        return;
-      }
-      if (hit("#reg-go")) { registerSeat(); return; }
-      const work = hit(".work-btn");
-      if (work) {
-        document.getElementById("vibe-code").value = work.dataset.seed || "";
-        showPanel("vibe");
-        return;
-      }
-    });
-  } catch (e) {
-    const tt = document.getElementById("tabtest");
-    if (tt) tt.textContent = "actions FAILED to wire (" + e.message + ") — the tabs are plain links and still work; reload for the buttons";
-    return;
-  }
-  const on = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("click", fn); };
-  on("task-refresh", () => loadTasks());
-  on("wall-go", async () => {
-  const s = document.getElementById("wall-in").value.trim();
-  if (!s) return;
-  show("wall-out", "knocking on every door…");
-  const r = await api("/api/wall", {site: s});
-  show("wall-out", r.out);
-  });
-  on("chk-go", async () => {
-  const id = document.getElementById("chk-id").value.trim();
-  if (!id) return;
-  show("chk-out", "checking…");
-  const r = await api("/api/check", {agentId: id});
-  show("chk-out", r.out);
-  });
-  on("vibe-go", async () => {
-  show("vibe-out", "running…");
-  const r = await api("/api/vibe/run", {code: document.getElementById("vibe-code").value});
-  show("vibe-out", (r.out || "") + (r.err ? "\\n[stderr]\\n" + r.err : "") + "\\n[exit " + r.rc + "]");
-  });
-  on("cam-go", async () => {
-  show("cam-out", "opening camera — the lens can take up to a minute…");
-  const r = await api("/api/camera", {});
-  show("cam-out", r.error ? r.error : r.out);
-  loadStatus();
-  });
-  on("term-go", async () => {
-  const c = document.getElementById("term-cmd").value;
-  if (!c) return;
-  show("term-out", "$ " + c + "\\nrunning…");
-  const r = await api("/api/term", {cmd: c});
-  show("term-out", "$ " + c + "\\n" + r.out + "\\n[exit " + r.rc + "]");
-  });
-  on("ask-go", async () => {
-    const q = document.getElementById("ask-in").value;
-    const r = await api("/api/ask", {q});
-    document.getElementById("ask-out").textContent = r.out;
-  });
-  const tt = document.getElementById("tabtest");
-  if (tt) tt.textContent = "actions wired OK";
-}
-wireUI();
-if (document.readyState === "loading")
-  document.addEventListener("DOMContentLoaded", wireUI);
-loadStatus();
-const startTab = new URLSearchParams(location.search).get("tab");
-if (startTab === "tasks") loadTasks();
-async function pulse(){
-  try{
-    const r = await api("/api/pulse");
-    document.getElementById("mad-says").textContent = r.voice;
-    const dg = await api("/api/digest");
-    document.getElementById("away-out").textContent = dg.text;
-    const h = r.facts && r.facts.head;
-    document.getElementById("pulse-out").textContent = h ? ("witness head " + h.seq + " \u2014 watching") : "door not answering \u2014 still watching";
-  }catch(e){}
-}
-pulse(); setInterval(pulse, 30000);
-</script>
-"""
 
 def seat_facts():
     """Everything the seat can know about its world right now, read live
@@ -1773,8 +1533,8 @@ def _events_since(ts):
 
 def digest_text(mark=False):
     """While you were away \u2014 everything that moved since the seat
-    last spoke, in MAD's voice. mark=True consumes it (the CLI); the UI
-    peeks with mark=False."""
+    last spoke, in MAD's voice. mark=True consumes it (the CLI);
+    mark=False peeks without consuming."""
     spoken = load_json("spoken-state.json", {})
     f = seat_facts()
     lines = []
@@ -1898,253 +1658,30 @@ def cmd_watch(argv):
             return 0
 
 
-def cmd_serve():
-    """The phone's engine room (v0.7.2): the UI server with no browser
-    opened and no terminal needed — the receiving end of the
-    1-800-AGENT app's RUN_COMMAND start, run by start-phone.sh. Same
-    token gate, same stale-server probe as `ui`; a same-version
-    server already running is a quiet exit 0."""
-    return cmd_ui(open_browser=False, quiet=True)
-
-
-def cmd_ui(open_browser=True, quiet=False):
-    """The human face of the seat: a control page served on this phone
-    only (127.0.0.1, token-gated). Home always names the next step —
-    a seat never dead-ends its human."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from urllib.parse import parse_qs, urlparse
-    if not load_json("seat.json"):
-        print("no seat yet — run: seat.py boot")
-        return 1
-    token = _ui_token()
-    _write_start_phone()
-
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def _send(self, code, body, ctype="application/json", headers=None):
-            b = body.encode() if isinstance(body, str) else body
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(b)))
-            for k, v in (headers or {}).items():
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(b)
-
-        def _auth(self):
-            q = parse_qs(urlparse(self.path).query)
-            return (self.headers.get("X-Seat-Token") == token
-                    or q.get("t", [""])[0] == token)
-
-        def _json_body(self):
-            n = int(self.headers.get("Content-Length", 0))
-            try:
-                return json.loads(self.rfile.read(n) or b"{}")
-            except Exception:
-                return {}
-
-        def do_GET(self):
-            p = urlparse(self.path).path
-            if not self._auth():
-                return self._send(403, json.dumps(
-                    {"error": "token required — open the exact link "
-                              "seat.py ui printed"}))
-            if p == "/":
-                q = parse_qs(urlparse(self.path).query)
-                tab = (q.get("tab", ["home"])[0] or "home").lower()
-                if tab == "termux":
-                    tab = "term"
-                if tab not in UI_TABS:
-                    tab = "home"
-                html = UI_HTML.replace("__TOKEN__", token).replace(
-                    "__VERSION__", VERSION).replace(
-                    "python3 seat.py",
-                    "python3 " + os.path.abspath(__file__))
-                try:
-                    st = _ui_status()
-                except Exception:
-                    st = None
-                html = _ui_render(html, tab, st)
-                return self._send(200, html, "text/html; charset=utf-8",
-                                  {"Cache-Control": "no-store"})
-            if p == "/api/digest":
-                return self._send(200, json.dumps(
-                    {"text": digest_text(mark=False)}))
-            if p == "/api/pulse":
-                f = seat_facts()
-                return self._send(200, json.dumps(
-                    {"facts": f, "voice": voice_line(f)}))
-            if p == "/api/status":
-                return self._send(200, json.dumps(_ui_status()))
-            if p == "/api/camera/status":
-                return self._send(200, json.dumps({
-                    "camera": _have("termux-camera-photo"),
-                    "location": _have("termux-location"),
-                    "queue": len(load_json("witness-queue.json", [])),
-                }))
-            if p == "/api/tasks":
-                obj, err = get("/v1/tasks")
-                return self._send(200 if obj else 502, json.dumps(
-                    obj or {"error": err}))
-            if p == "/api/daily":
-                text, rc = _capture(cmd_daily)
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            if p == "/api/card":
-                return self._send(200, json.dumps(seat_card()))
-            return self._send(404, json.dumps({"error": "no such door"}))
-
-        def do_POST(self):
-            if not self._auth():
-                return self._send(403, json.dumps({"error": "bad token"}))
-            p = urlparse(self.path).path
-            body = self._json_body()
-            if p == "/api/ask":
-                text, rc = _capture(cmd_ask, [str(body.get("q", ""))])
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            if p == "/api/check":
-                argv = [str(body.get("agentId", ""))]
-                if body.get("chainId"):
-                    argv = [str(body["chainId"]), str(body.get("agentId", ""))]
-                text, rc = _capture(cmd_check, argv)
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            if p == "/api/wall":
-                text, rc = _capture(cmd_wall, [str(body.get("site", ""))])
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            if p == "/api/register":
-                argv = [str(body["chainId"])] if body.get("chainId") \
-                    else []
-                text, rc = _capture(cmd_register, argv)
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            if p == "/api/vibe/run":
-                return self._send(200, json.dumps(
-                    _vibe_run(str(body.get("code", "")))))
-            if p == "/api/term":
-                return self._send(200, json.dumps(
-                    _term_run(str(body.get("cmd", "")))))
-            if p == "/api/camera":
-                text, rc = _capture(cmd_witness_photo)
-                return self._send(200, json.dumps({"out": text, "rc": rc}))
-            return self._send(404, json.dumps({"error": "no such door"}))
-
-    # Stale-server guard: whatever already answers on the UI port serves
-    # its page from memory — the file on disk can be brand new while the
-    # page in the browser is the old version's. Probe it and name its
-    # version before deciding anything; never reuse a server silently.
-    import http.client
-    probe = None
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", UI_PORT, timeout=5)
-        conn.request("GET", "/api/status",
-                     headers={"X-Seat-Token": token})
-        resp = conn.getresponse()
-        probe = json.loads(resp.read() or b"{}")
-        conn.close()
-    except Exception:
-        probe = None
-    if isinstance(probe, dict) and probe.get("seat_id"):
-        if probe.get("version") == VERSION:
-            if quiet:
-                return 0
-            print("the seat UI (v%s) is already running on this phone — "
-                  "open http://127.0.0.1:%d/?t=%s in the browser. This "
-                  "second start exits; nothing is broken."
-                  % (VERSION, UI_PORT, token))
-            return 0
-        print("STOP — an OLD seat UI (v%s) is still running on port %d "
-              "and serving its old page from memory. This v%s start will "
-              "not replace it, and the old page is what the browser gets."
-              % (probe.get("version") or "?", UI_PORT, VERSION))
-        print("Next step, in Termux:")
-        print("  1. find it:      pgrep -af \"seat.py ui\"")
-        print("  2. stop it:      kill <the PID from step 1>")
-        print("  3. start fresh:  mad-seat ui")
-        print("Then open the link the fresh start prints.")
-        return 1
-    url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
-    if open_browser and hasattr(os, "fork") \
-            and os.environ.get("MAD_SEAT_UI_FOREGROUND") != "1":
-        # Detach (v0.7.3): the server must survive the launching
-        # shell. Up to 0.7.2, `ui` served in the foreground of the
-        # Termux session that started it — closing that session, or
-        # a Ctrl+C to type the next command, killed the server, and
-        # every tab in the already-open browser page went dead with
-        # it. Now the child serves on its own session (its output
-        # lands in serve.log) and the parent prints the link, opens
-        # the browser and hands the terminal back. `serve` — the
-        # start-phone.sh path, already nohup'd by its caller — keeps
-        # the foreground behavior.
-        pid = os.fork()
-        if pid > 0:
-            answered = False
-            for _ in range(20):
-                try:
-                    conn = http.client.HTTPConnection(
-                        "127.0.0.1", UI_PORT, timeout=2)
-                    conn.request("GET", "/api/status",
-                                 headers={"X-Seat-Token": token})
-                    resp = conn.getresponse()
-                    resp.read()
-                    conn.close()
-                    answered = True
-                    break
-                except Exception:
-                    time.sleep(0.5)
-            if not answered:
-                print("the detached UI server (pid %d) did not answer "
-                      "in 10s — its log is %s. The terminal step that "
-                      "never dead-ends: run MAD_SEAT_UI_FOREGROUND=1 "
-                      "mad-seat ui and read what it prints."
-                      % (pid, path("serve.log")))
-                return 1
-            print("MAD SEAT UI — open on this phone:")
-            print("  %s" % url)
-            print("localhost only, token-gated. The server runs "
-                  "detached (pid %d) — closing this terminal does "
-                  "not stop it. Stop it with: kill %d" % (pid, pid))
-            if _have("termux-open-url"):
-                try:
-                    subprocess.run(["termux-open-url", url],
-                                   capture_output=True, timeout=10)
-                except Exception:
-                    pass  # the printed link works either way
-            return 0
-        try:
-            os.setsid()
-            logf = open(path("serve.log"), "a", buffering=1)
-            os.dup2(logf.fileno(), 1)
-            os.dup2(logf.fileno(), 2)
-        except Exception:
-            pass
-        open_browser = False
-    try:
-        srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
-    except OSError:
-        print("port %d is already taken, and whatever holds it did not "
-              "answer as this seat — the UI cannot start until it stops."
-              % UI_PORT)
-        print("Next step, in Termux:")
-        print("  1. find it:      pgrep -af \"seat.py ui\"")
-        print("  2. stop it:      kill <the PID from step 1>")
-        print("  3. start fresh:  mad-seat ui")
-        return 1
-    print("MAD SEAT UI — open on this phone:")
-    print("  %s" % url)
-    print("localhost only, token-gated. Ctrl+C stops it.")
-    if open_browser and _have("termux-open-url"):
-        try:
-            subprocess.run(["termux-open-url", url], capture_output=True,
-                           timeout=10)
-        except Exception:
-            pass  # the printed link works either way; never kill the UI
-    _wake(True)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        print("UI stopped.")
-    finally:
-        _wake(False)
+def cmd_ui_retired():
+    """The visual is retired (v0.7.4). Four versions of a human web
+    UI died on the handset — stale servers serving old pages from
+    memory, scripts that never parsed, taps eaten by listeners. The
+    seat stopped pretending to be a web page: it serves nothing,
+    opens nothing, starts no listener. This command exists so an
+    old habit (or an old start script) lands on the truth instead
+    of a dead end."""
+    print("MAD SEAT v%s — the visual is RETIRED." % VERSION)
+    print("No tabs, no browser page, no server. The seat is an agent "
+          "now — agents drive it, humans read its receipts.")
+    print("Agents:")
+    print("  seat.py card   the A2A agent card (0.3.0) — discovery "
+          "also lives in GitHub:")
+    print("                 agent-card.json in madcheck/mad-termux-seat")
+    print("  seat.py mcp    drive this seat over MCP (stdio) — "
+          "status, check, tasks,")
+    print("                 daily, witness, register, wall, card; "
+          "A2A message/send")
+    print("                 rides the same door")
+    print("Humans (Termux):")
+    print("  seat.py status · daily · check <agentId> · tasks · "
+          "witness <text>")
+    print("  seat.py register [chainId] · wall <site> · deadline")
     return 0
 
 
@@ -2166,9 +1703,10 @@ def main():
         "status": lambda: cmd_status(),
         "version": lambda: cmd_version(),
         "update": lambda: cmd_update(),
-        "ui": lambda: cmd_ui(),
-        "serve": lambda: cmd_serve(),
-        "card": lambda: cmd_card(),
+        "ui": lambda: cmd_ui_retired(),
+        "serve": lambda: cmd_ui_retired(),
+        "card": lambda: cmd_card(argv),
+        "deadline": lambda: cmd_deadline(),
         "mcp": lambda: cmd_mcp(),
         "alive": lambda: cmd_alive(),
         "pulse": lambda: cmd_pulse(argv),
