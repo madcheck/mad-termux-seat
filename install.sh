@@ -17,13 +17,13 @@
 # through the MAD BOND door, never a silent installer act.
 set -e
 
-# Pinned release hashes (MAD SEAT v0.7.3). The installer refuses to run any
+# Pinned release hashes (MAD SEAT v0.7.4). The installer refuses to run any
 # file that does not match these — checked after placement, before chmod,
 # before boot. These pins are the receipt the install line prints.
 # The payload downloads below are pinned by ref as well as by result: they
-# fetch from commit 25a8a7a9…, the tree whose seat.py + evm.py hash to the
+# fetch from commit ed6503fe…, the tree whose seat.py + evm.py hash to the
 # pins above. When the payload changes, the pins and that ref move together.
-SEAT_PY_SHA256="c13d864c2bc29c2d00951675f8235211cfc533105681b43d60a192aa01251b03"
+SEAT_PY_SHA256="94aff61081e1f6ff8184dff55458d3039924d24a766b84b2481fe39ead01eab5"
 EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
 
 verify_pinned() {
@@ -61,9 +61,9 @@ if [ -f seat.py ]; then
   cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/25a8a7a91272c53b3870521ad8ea958f662cc6b0/seat.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/ed6503fef6b8c928fe887a5bee44f054ddb35ddd/seat.py
   curl -sL -o "$SEAT_HOME/evm.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/25a8a7a91272c53b3870521ad8ea958f662cc6b0/evm.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/ed6503fef6b8c928fe887a5bee44f054ddb35ddd/evm.py
 fi
 verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
 verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
@@ -102,4 +102,5 @@ MAD_SEAT_HOME="$SEAT_HOME" python3 "$SEAT_HOME/seat.py" boot
 echo
 echo "Daily habit:  python3 ~/mad-seat/seat.py daily"
 echo "Before you sign anything for an agent:  python3 ~/mad-seat/seat.py check <agentId>"
-echo "No terminal next time:  ~/mad-seat/start-phone.sh opens the phone in your browser."
+echo "The phone checks in by itself:  ~/mad-seat/start-phone.sh (status + a signed pulse — no browser; the visual is retired in v0.7.4)."
+echo "Agents drive this seat:  python3 ~/mad-seat/seat.py card  ·  python3 ~/mad-seat/seat.py mcp"
