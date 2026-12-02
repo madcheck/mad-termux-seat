@@ -17,13 +17,13 @@
 # through the MAD BOND door, never a silent installer act.
 set -e
 
-# Pinned release hashes (MAD SEAT v0.7.2). The installer refuses to run any
+# Pinned release hashes (MAD SEAT v0.7.3). The installer refuses to run any
 # file that does not match these — checked after placement, before chmod,
 # before boot. These pins are the receipt the install line prints.
 # The payload downloads below are pinned by ref as well as by result: they
-# fetch from commit 9e2f91ff…, the tree whose seat.py + evm.py hash to the
+# fetch from commit 25a8a7a9…, the tree whose seat.py + evm.py hash to the
 # pins above. When the payload changes, the pins and that ref move together.
-SEAT_PY_SHA256="12f5fac91c512139f662396022d2f3e0f3f94d3e8d669474d586c6043e0fa524"
+SEAT_PY_SHA256="c13d864c2bc29c2d00951675f8235211cfc533105681b43d60a192aa01251b03"
 EVM_PY_SHA256="11c38558564a888d5864a8d80e5df214028def9de600e08b324e23bbf9218206"
 
 verify_pinned() {
@@ -61,9 +61,9 @@ if [ -f seat.py ]; then
   cp seat.py evm.py "$SEAT_HOME/"
 else
   curl -sL -o "$SEAT_HOME/seat.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9e2f91ffb0aed0d7fcb1f0a7b5ae5dc24ea2b796/seat.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/25a8a7a91272c53b3870521ad8ea958f662cc6b0/seat.py
   curl -sL -o "$SEAT_HOME/evm.py" \
-    https://raw.githubusercontent.com/madcheck/mad-termux-seat/9e2f91ffb0aed0d7fcb1f0a7b5ae5dc24ea2b796/evm.py
+    https://raw.githubusercontent.com/madcheck/mad-termux-seat/25a8a7a91272c53b3870521ad8ea958f662cc6b0/evm.py
 fi
 verify_pinned "$SEAT_HOME/seat.py" "$SEAT_PY_SHA256" "seat.py"
 verify_pinned "$SEAT_HOME/evm.py" "$EVM_PY_SHA256" "evm.py"
