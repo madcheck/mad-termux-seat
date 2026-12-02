@@ -23,6 +23,8 @@ the human is away. No app dead-ends; every screen names the next step.
 
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
+  seat.py register [chainId]   register this seat's ERC-8004 identity —
+                               8453 Base (default), 4663 Robinhood
   seat.py wall <site>          will an agent hit a wall here? doors + walls
   seat.py check <agentId>      check-before-you-tap (both chains)
   seat.py check <chainId> <agentId>
@@ -57,26 +59,34 @@ import evm  # noqa: E402 — pure-Python EVM (keccak/secp256k1/EIP-155)
 
 API = os.environ.get("MAD_API", "https://api.madcheck.xyz").rstrip("/")
 RPC = os.environ.get("MAD_RPC", "https://base-rpc.publicnode.com")
+RPC_ROBINHOOD = os.environ.get("MAD_RPC_ROBINHOOD",
+                               "https://rpc.mainnet.chain.robinhood.com")
 HOME = os.environ.get("MAD_SEAT_HOME", os.path.expanduser("~/mad-seat"))
 SANDBOX = os.environ.get("MAD_SEAT_SANDBOX") == "1"
 CHAINS = {8453: "base", 4663: "robinhood"}
+CHAIN_RPCS = {8453: RPC, 4663: RPC_ROBINHOOD}
+CHAIN_LABELS = {8453: "Base", 4663: "Robinhood"}
+EXPLORERS = {8453: "https://basescan.org/tx/",
+             4663: "https://robinhoodchain.blockscout.com/tx/"}
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
 ]
 
 
-def rpc(method, params):
-    """One JSON-RPC call via curl. Returns (result, error)."""
+def rpc(method, params, url=None):
+    """One JSON-RPC call via curl. Returns (result, error). url picks
+    the chain's endpoint; default is the Base RPC the seat was born
+    with — every pre-0.7.3 caller behaves exactly as before."""
     payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
                           "params": params})
     try:
         out = subprocess.run(
-            ["curl", "-s", "-m", "20", "-X", "POST", RPC,
+            ["curl", "-s", "-m", "20", "-X", "POST", url or RPC,
              "-H", "Content-Type: application/json", "-d", payload],
             capture_output=True, text=True, timeout=25)
         obj = json.loads(out.stdout)
@@ -122,14 +132,15 @@ def _evm_ok():
         return False
 
 
-def chain_agent_id(address, tx_hint=None):
-    """The ERC-8004 agentId this wallet owns on Base, read from chain.
-    Returns (agent_id, owns_any): agent_id is None when the id cannot be
+def chain_agent_id(address, tx_hint=None, url=None):
+    """The ERC-8004 agentId this wallet owns on one chain, read from
+    that chain (url picks the endpoint; default Base). Returns
+    (agent_id, owns_any): agent_id is None when the id cannot be
     resolved; owns_any is False only on a clean zero balance. Resolution
     order: the seat's own register tx (exact, one call), then
     tokenOfOwnerByIndex where the registry supports it."""
     if tx_hint:
-        receipt, _ = rpc("eth_getTransactionReceipt", [tx_hint])
+        receipt, _ = rpc("eth_getTransactionReceipt", [tx_hint], url)
         if receipt:
             for log in receipt.get("logs", []):
                 topics = log.get("topics", [])
@@ -139,12 +150,12 @@ def chain_agent_id(address, tx_hint=None):
     reg = "0x" + REGISTRY.hex()
     pad = "000000000000000000000000" + address[2:].lower()
     bal, _ = rpc("eth_call", [{"to": reg, "data": "0x70a08231" + pad},
-                              "latest"])
+                              "latest"], url)
     if bal is None or int(bal, 16) < 1:
         return None, False
     tok, _ = rpc("eth_call", [{"to": reg,
                                "data": "0x2f745c59" + pad + "%064x" % 0},
-                              "latest"])
+                              "latest"], url)
     if not tok:
         return None, True
     return int(tok, 16), True
@@ -533,67 +544,88 @@ def cmd_count():
     return 0
 
 
-def cmd_register():
-    """The birth step: register this seat's ERC-8004 identity on Base.
+def cmd_register(argv):
+    """Register this seat's ERC-8004 identity on one chain — Base
+    (8453, the birth chain, default) or Robinhood (4663). The registry
+    is the same address on both; the seat's own wallet signs, on the
+    phone, per chain. Records merge into seat.json's erc8004 map, one
+    key per chain — registering a second chain never erases the first.
 
-    Unfunded wallet -> prints the PREP state (address + exact cost) and
-    signs nothing. Funded -> builds, signs and broadcasts register(string)
-    from the phone itself, then reads the agentId back from the receipt.
+    Unfunded wallet -> prints the PREP state (address + exact cost)
+    and signs nothing. Funded -> builds, signs and broadcasts
+    register(string) from the phone itself, then reads the agentId
+    back from the receipt. Already owning an id on the target chain
+    prints it and signs nothing.
     """
+    chain_id = BASE_CHAIN_ID
+    if argv:
+        if len(argv) == 1 and argv[0].isdigit() \
+                and int(argv[0]) in CHAINS:
+            chain_id = int(argv[0])
+        else:
+            print("usage: seat.py register [chainId] — 8453 Base "
+                  "(default), 4663 Robinhood")
+            return 2
+    url = CHAIN_RPCS[chain_id]
+    label = CHAIN_LABELS[chain_id]
+    explorer = EXPLORERS[chain_id]
     seat = load_json("seat.json")
     if not seat:
         print("no seat yet — run: seat.py boot")
         return 1
     priv = wallet_key()
     address = evm.privkey_to_address(priv)
-    owned_id, owns = chain_agent_id(
-        address, (seat.get("erc8004") or {}).get("tx"))
+    rec = dict(seat.get("erc8004") or {})
+    tx_hint = rec.get("tx") if chain_id == BASE_CHAIN_ID \
+        else rec.get("tx%d" % chain_id)
+    owned_id, owns = chain_agent_id(address, tx_hint, url)
     if owns:
-        rec = dict(seat.get("erc8004") or {})
         if owned_id is not None:
-            rec["8453"] = owned_id
+            rec[str(chain_id)] = owned_id
         rec["wallet"] = address
         seat["erc8004"] = rec
         save_json("seat.json", seat)
-        print("ALREADY REGISTERED — this wallet owns ERC-8004 Base "
+        print("ALREADY REGISTERED — this wallet owns ERC-8004 %s "
               "agentId %s. Nothing was signed; a second register would "
-              "buy a second agent." % owned_id)
+              "buy a second agent." % (label, owned_id))
         return 0
-    bal, err = rpc("eth_getBalance", [address, "latest"])
+    bal, err = rpc("eth_getBalance", [address, "latest"], url)
     if bal is None:
         print("RPC unreachable (%s) — registration not attempted." % err)
         return 1
-    gas_price, _ = rpc("eth_gasPrice", [])
+    gas_price, _ = rpc("eth_gasPrice", [], url)
     gas_price = int(gas_price, 16) if gas_price else 0
     balance = int(bal, 16)
     cost = REGISTER_GAS * gas_price
     print("seat wallet: %s" % address)
-    print("balance: %d wei; register cost at live gas: ~%d wei "
-          "(%d gas x %d wei)" % (balance, cost, REGISTER_GAS, gas_price))
+    print("chain: %s (%d); balance: %d wei; register cost at live "
+          "gas: ~%d wei (%d gas x %d wei)"
+          % (label, chain_id, balance, cost, REGISTER_GAS, gas_price))
     if balance < cost:
-        print("STATE: PREP — fund this address on Base with a few cents "
-              "of ETH, then run register again. Nothing was signed.")
+        print("STATE: PREP — fund this address on %s with a few cents "
+              "of ETH, then run register again. Nothing was signed."
+              % label)
         return 0
-    nonce, _ = rpc("eth_getTransactionCount", [address, "latest"])
+    nonce, _ = rpc("eth_getTransactionCount", [address, "latest"], url)
     uri = ("https://github.com/madcheck/mad-termux-seat#%s"
            % seat["seat_id"])
     raw, tx_hash = evm.build_signed_tx(
-        priv, BASE_CHAIN_ID, int(nonce, 16), gas_price, REGISTER_GAS,
+        priv, chain_id, int(nonce, 16), gas_price, REGISTER_GAS,
         REGISTRY, 0, evm.register_calldata(uri))
-    sent, err = rpc("eth_sendRawTransaction", [raw])
+    sent, err = rpc("eth_sendRawTransaction", [raw], url)
     if sent is None:
         print("UNVERIFIED — the send did not answer (%s). The tx may "
               "already be broadcast; its hash is %s — check "
-              "https://basescan.org/tx/%s before anything else. Do NOT "
-              "register again until the desk reads it." % (err, tx_hash,
-                                                           tx_hash))
+              "%s%s before anything else. Do NOT register again "
+              "until the desk reads it." % (err, tx_hash, explorer,
+                                            tx_hash))
         return 1
     print("broadcast: %s" % sent)
-    print("explorer: https://basescan.org/tx/%s" % sent)
+    print("explorer: %s%s" % (explorer, sent))
     _wake(True)
     for _ in range(12):
         time.sleep(5)
-        receipt, _ = rpc("eth_getTransactionReceipt", [sent])
+        receipt, _ = rpc("eth_getTransactionReceipt", [sent], url)
         if receipt:
             if receipt.get("status") != "0x1":
                 _wake(False)
@@ -616,10 +648,16 @@ def cmd_register():
                 print("MAD verifies this from the chain before anything "
                       "is announced.")
                 return 1
-            seat["erc8004"] = {"8453": agent_id, "tx": sent,
-                               "wallet": address}
+            rec[str(chain_id)] = agent_id
+            if chain_id == BASE_CHAIN_ID:
+                rec["tx"] = sent
+            else:
+                rec["tx%d" % chain_id] = sent
+            rec["wallet"] = address
+            seat["erc8004"] = rec
             save_json("seat.json", seat)
-            print("REGISTERED — ERC-8004 Base agentId: %s" % agent_id)
+            print("REGISTERED — ERC-8004 %s agentId: %s"
+                  % (label, agent_id))
             print("MAD verifies this from the chain and anchors the "
                   "birth to the witness ledger.")
             return 0
@@ -955,6 +993,11 @@ START_PHONE_SH = r"""#!/data/data/com.termux/files/usr/bin/sh
 # opens the phone UI in the browser. The user lands on the phone;
 # no terminal ever shows. Idempotent: a second run starts nothing
 # and just opens the link.
+# Version-aware since v0.7.3: a server started by an OLD seat serves
+# its old page from memory forever — the file on disk can be brand
+# new while the browser still gets the old version's page. If what
+# answers the port is not this seat.py's version, this script stops
+# it and starts the current one instead of opening the stale page.
 SEAT_HOME="${MAD_SEAT_HOME:-$HOME/mad-seat}"
 PORT="${MAD_SEAT_UI_PORT:-8792}"
 SEAT_PY="$SEAT_HOME/seat.py"
@@ -963,8 +1006,30 @@ if [ ! -f "$SEAT_PY" ] && [ -n "$PREFIX" ] && [ -f "$PREFIX/share/mad-seat/seat.
 fi
 TOKEN_FILE="$SEAT_HOME/ui-token.json"
 LOG="$SEAT_HOME/serve.log"
+EXPECTED=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SEAT_PY" | head -n 1)
+TOKEN=""
+if [ -f "$TOKEN_FILE" ]; then
+  TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([a-f0-9]*\)".*/\1/p' "$TOKEN_FILE" | head -n 1)
+fi
 
 answering() { curl -s -m 3 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; }
+
+serving_version() {
+  [ -n "$TOKEN" ] || return 0
+  curl -s -m 3 -H "X-Seat-Token: $TOKEN" "http://127.0.0.1:$PORT/api/status" 2>/dev/null \
+    | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+if answering; then
+  V="$(serving_version)"
+  if [ -n "$EXPECTED" ] && [ -n "$V" ] && [ "$V" != "$EXPECTED" ]; then
+    echo "MAD SEAT: a v$V server is still running — stopping it so v$EXPECTED can serve." >> "$LOG"
+    pkill -f "seat.py serve" 2>/dev/null || true
+    pkill -f "seat.py ui" 2>/dev/null || true
+    i=0
+    while answering && [ $i -lt 10 ]; do i=$((i + 1)); sleep 1; done
+  fi
+fi
 
 if ! answering; then
   MAD_SEAT_HOME="$SEAT_HOME" nohup python3 "$SEAT_PY" serve >> "$LOG" 2>&1 &
@@ -1057,6 +1122,36 @@ def _ui_status():
     }
 
 
+def _ui_tasks_html():
+    """The MAD TASKS board, rendered into the Tasks tab on the server
+    (v0.7.3) — the tab reads true with JavaScript completely dead,
+    like every other panel. Up to 0.7.2 the server shipped only a
+    placeholder ("the board loads with the seat's scripts"), so the
+    Tasks tab's whole content rode on the script. The script, when it
+    runs, re-renders the same board live with work buttons: an
+    enhancement, never the only road."""
+    import html as _h
+    obj, err = get("/v1/tasks")
+    if not obj:
+        return ("the board did not answer (%s) — run: mad-seat tasks"
+                % _h.escape(str(err)))
+    rows = []
+    for r in obj.get("records", []):
+        meta = " · ".join(str(x) for x in
+                          [r.get("task_id"),
+                           r.get("state") or r.get("status") or "",
+                           r.get("price") or r.get("price_usdg")
+                           or r.get("amount") or ""] if x)
+        rows.append("<div class='task'><h3>%s</h3><div class='kv'>"
+                    "%s</div></div>"
+                    % (_h.escape(str(r.get("title")
+                                      or r.get("task_id") or "")),
+                       _h.escape(meta)))
+    if not rows:
+        return "the board is empty right now."
+    return "".join(rows)
+
+
 def _ui_render(html, tab, st):
     """Server-rendered tabs + status (v0.7.2): the requested panel is
     the visible one in the HTML itself, the nav marks it, and the seat
@@ -1123,6 +1218,11 @@ def _ui_render(html, tab, st):
     html = html.replace('id="cam-queue"></p>',
                         'id="cam-queue">witness queue: %s item(s) '
                         'waiting for anchoring</p>' % st.get("queue"), 1)
+    if tab == "tasks":
+        html = html.replace(
+            '<div id="task-list">the board loads with the seat\'s '
+            'scripts &mdash; without them, run: mad-seat tasks</div>',
+            '<div id="task-list">%s</div>' % _ui_tasks_html(), 1)
     return html
 
 
@@ -1161,7 +1261,7 @@ textarea{min-height:170px;font-size:13px}
 <div class="sub">Grades and audits by MAD Check &middot; ERC-8004 Base 1224530 &middot; every verdict witness-anchored</div>
 <div class="sub" id="seatline">loading&hellip;</div>
 <span class="stamp">Witness-anchored &middot; no verdict for sale</span>
-<div class="sub">MAD SEAT v__VERSION__ &middot; <span id="tabtest">tab self-test: wiring&hellip;</span></div>
+<div class="sub">MAD SEAT v__VERSION__ &middot; tabs are plain links &middot; <span id="tabtest">actions wiring&hellip;</span></div>
 </header>
 <div class="hazard"></div>
 <nav>
@@ -1250,22 +1350,18 @@ async function api(path, body) {
   }
 }
 function show(id, text) { const e = document.getElementById(id); e.style.display = "block"; e.textContent = text; }
-function switchTab(name) {
+function showPanel(name) {
+  // In-page panel swap for ACTIONS only (the work-it-in-Vibe seed
+  // below). Reaching a tab never depends on this function: since
+  // v0.7.3 the tabs are plain links and the server renders the
+  // requested panel — a dead script cannot eat a tap.
   if (name === "termux") name = "term";
   document.querySelectorAll("nav [data-tab]").forEach(x => x.classList.toggle("on", x.dataset.tab === name));
   document.querySelectorAll(".panel").forEach(x => x.classList.remove("on"));
   const p = document.getElementById("p-" + name);
   if (p) p.classList.add("on");
-  try { history.replaceState(null, "", "/?t=" + T + "&tab=" + name); } catch (e) {}
   if (name === "tasks") loadTasks();
   if (name === "camera") loadCam();
-}
-function scrollToId(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  try { el.scrollIntoView({behavior: "smooth"}); return; } catch (e) {}
-  try { el.scrollIntoView(); return; } catch (e) {}
-  window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset - 70);
 }
 async function registerSeat() {
   show("reg-out", "registering — the chain takes up to a minute, keep this open…");
@@ -1343,14 +1439,12 @@ function wireUI() {
     document.addEventListener("click", (ev) => {
       const t = ev.target;
       const hit = (sel) => (t && t.closest) ? t.closest(sel) : null;
-      const nav = hit("nav [data-tab]");
-      if (nav) { ev.preventDefault(); switchTab(nav.dataset.tab); return; }
-      const app = hit(".app");
-      if (app) {
-        if (app.dataset.tab) { ev.preventDefault(); switchTab(app.dataset.tab); }
-        else if (app.dataset.go) { ev.preventDefault(); scrollToId(app.dataset.go); }
-        return;
-      }
+      // Tabs and app tiles are plain <a href> links (v0.7.3) and are
+      // NEVER intercepted here: the server renders the requested
+      // tab, so navigation works with this script dead, half-loaded
+      // or never parsed. Up to 0.7.2 this listener preventDefault()ed
+      // every tab tap and swapped panels in-page — the tap died with
+      // the script. Only true actions (chips, buttons) are handled.
       const chip = hit(".chip");
       if (chip) {
         document.getElementById("term-cmd").value = chip.dataset.cmd;
@@ -1361,13 +1455,13 @@ function wireUI() {
       const work = hit(".work-btn");
       if (work) {
         document.getElementById("vibe-code").value = work.dataset.seed || "";
-        switchTab("vibe");
+        showPanel("vibe");
         return;
       }
     });
   } catch (e) {
     const tt = document.getElementById("tabtest");
-    if (tt) tt.textContent = "tabs FAILED to wire (" + e.message + ") — reload the page; if it persists, restart the UI from Termux";
+    if (tt) tt.textContent = "actions FAILED to wire (" + e.message + ") — the tabs are plain links and still work; reload for the buttons";
     return;
   }
   const on = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener("click", fn); };
@@ -1410,7 +1504,7 @@ function wireUI() {
     document.getElementById("ask-out").textContent = r.out;
   });
   const tt = document.getElementById("tabtest");
-  if (tt) tt.textContent = "tabs wired OK";
+  if (tt) tt.textContent = "actions wired OK";
 }
 wireUI();
 if (document.readyState === "loading")
@@ -1919,7 +2013,9 @@ def cmd_ui(open_browser=True, quiet=False):
                 text, rc = _capture(cmd_wall, [str(body.get("site", ""))])
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
             if p == "/api/register":
-                text, rc = _capture(cmd_register)
+                argv = [str(body["chainId"])] if body.get("chainId") \
+                    else []
+                text, rc = _capture(cmd_register, argv)
                 return self._send(200, json.dumps({"out": text, "rc": rc}))
             if p == "/api/vibe/run":
                 return self._send(200, json.dumps(
@@ -1966,6 +2062,62 @@ def cmd_ui(open_browser=True, quiet=False):
         print("  3. start fresh:  mad-seat ui")
         print("Then open the link the fresh start prints.")
         return 1
+    url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
+    if open_browser and hasattr(os, "fork") \
+            and os.environ.get("MAD_SEAT_UI_FOREGROUND") != "1":
+        # Detach (v0.7.3): the server must survive the launching
+        # shell. Up to 0.7.2, `ui` served in the foreground of the
+        # Termux session that started it — closing that session, or
+        # a Ctrl+C to type the next command, killed the server, and
+        # every tab in the already-open browser page went dead with
+        # it. Now the child serves on its own session (its output
+        # lands in serve.log) and the parent prints the link, opens
+        # the browser and hands the terminal back. `serve` — the
+        # start-phone.sh path, already nohup'd by its caller — keeps
+        # the foreground behavior.
+        pid = os.fork()
+        if pid > 0:
+            answered = False
+            for _ in range(20):
+                try:
+                    conn = http.client.HTTPConnection(
+                        "127.0.0.1", UI_PORT, timeout=2)
+                    conn.request("GET", "/api/status",
+                                 headers={"X-Seat-Token": token})
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    answered = True
+                    break
+                except Exception:
+                    time.sleep(0.5)
+            if not answered:
+                print("the detached UI server (pid %d) did not answer "
+                      "in 10s — its log is %s. The terminal step that "
+                      "never dead-ends: run MAD_SEAT_UI_FOREGROUND=1 "
+                      "mad-seat ui and read what it prints."
+                      % (pid, path("serve.log")))
+                return 1
+            print("MAD SEAT UI — open on this phone:")
+            print("  %s" % url)
+            print("localhost only, token-gated. The server runs "
+                  "detached (pid %d) — closing this terminal does "
+                  "not stop it. Stop it with: kill %d" % (pid, pid))
+            if _have("termux-open-url"):
+                try:
+                    subprocess.run(["termux-open-url", url],
+                                   capture_output=True, timeout=10)
+                except Exception:
+                    pass  # the printed link works either way
+            return 0
+        try:
+            os.setsid()
+            logf = open(path("serve.log"), "a", buffering=1)
+            os.dup2(logf.fileno(), 1)
+            os.dup2(logf.fileno(), 2)
+        except Exception:
+            pass
+        open_browser = False
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", UI_PORT), H)
     except OSError:
@@ -1977,7 +2129,6 @@ def cmd_ui(open_browser=True, quiet=False):
         print("  2. stop it:      kill <the PID from step 1>")
         print("  3. start fresh:  mad-seat ui")
         return 1
-    url = "http://127.0.0.1:%d/?t=%s" % (UI_PORT, token)
     print("MAD SEAT UI — open on this phone:")
     print("  %s" % url)
     print("localhost only, token-gated. Ctrl+C stops it.")
@@ -2010,7 +2161,7 @@ def main():
         "witness": lambda: cmd_witness(argv),
         "witness-photo": lambda: cmd_witness_photo(),
         "wallet": lambda: cmd_wallet(),
-        "register": lambda: cmd_register(),
+        "register": lambda: cmd_register(argv),
         "count": lambda: cmd_count(),
         "status": lambda: cmd_status(),
         "version": lambda: cmd_version(),
