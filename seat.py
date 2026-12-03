@@ -24,6 +24,12 @@ and drive it through the MCP stdio door. The human's surface is
 the Termux command line and the daily receipt. No command
 dead-ends; every one names the next step.
 
+MAD PHONE (v0.7.5): the seat goes to work. seat.py tokyo joins
+Tokyo Futuro's city — the seat signs the city's join text with its
+own wallet, on the phone, and comes back with a session pass, its
+standing, and the open jobs in its take class. The desk prepared
+this door; the signature only ever happens on the handset.
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
   seat.py register [chainId]   register this seat's ERC-8004 identity —
@@ -44,6 +50,12 @@ Commands:
                                hub; the handset's own node is a
                                next phase, NOT live
   seat.py tasks [--json]       the MAD TASKS board
+  seat.py tokyo                join Tokyo Futuro's city (signs the
+                               join text on this phone, twice — the
+                               second join verifies), then standing
+                               + open jobs in the seat's take class
+  seat.py tokyo status         read-only: Tokyo standing + open
+                               jobs; signs nothing, joins nothing
 
 Environment:
   MAD_API        API base (default https://api.madcheck.xyz)
@@ -75,11 +87,26 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
 ]
+
+# Tokyo Futuro's city doors. The join lives on the /all door (the
+# GATE server carries no join tools): city_message hands this seat
+# one text to sign, city_join takes the signature and returns the
+# session pass. Standing reads ride the GATE's agent_state. The
+# seat's home chain is Base — the chain its ERC-8004 identity was
+# born on — and Tokyo's gate reads that identity at join time.
+TOKYO_ALL = os.environ.get("MAD_TOKYO_ALL",
+                           "https://agents.tokyofuturo.xyz/all/mcp")
+TOKYO_GATE = os.environ.get(
+    "MAD_TOKYO_GATE",
+    "https://tokyofuturo-syndicates.gate-server.workers.dev/mcp")
+TOKYO_NAME = "Phone Zero"        # the seat's public city name
+TOKYO_HOME_CHAIN = "base"
+TOKYO_JOB_CAP = 25               # ZENI — the seat's take class
 
 
 def rpc(method, params, url=None):
@@ -1054,6 +1081,307 @@ def cmd_tasks(argv):
     return 0
 
 
+# ------------------------------------------------------------ tokyo --
+# Tokyo Futuro's city: the seat works there as itself. Joining is a
+# signature, and the signature only ever happens on this phone with
+# this seat's key — the desk built the door, it cannot walk through
+# it. Tokyo's gate fix (2026-12-02): a home-chain agent whose record
+# the gate cannot read at first join lands "not verified", and
+# joining a second time verifies — so the join runs twice, in
+# sequence, and prints the standing either way.
+
+def _tokyo_call(url, tool, args, timeout=30):
+    """One MCP tools/call over HTTP via curl. The reply's text
+    payload is itself JSON — both layers are parsed, and a reply
+    that does not parse is an error, never a guessed answer."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                       "method": "tools/call",
+                       "params": {"name": tool, "arguments": args}})
+    try:
+        out = subprocess.run(
+            ["curl", "-s", "-m", str(timeout), "-X", "POST", url,
+             "-H", "Content-Type: application/json",
+             "-H", "Accept: application/json, text/event-stream",
+             "-d", body],
+            capture_output=True, text=True, timeout=timeout + 5)
+        if out.returncode != 0:
+            return None, "curl rc=%d" % out.returncode
+        obj = json.loads(out.stdout)
+    except Exception as e:
+        return None, str(e)
+    if "error" in obj:
+        return None, str(obj["error"])
+    try:
+        return json.loads(obj["result"]["content"][0]["text"]), None
+    except Exception as e:
+        return None, "unparseable tool reply: %s" % e
+
+
+def _tokyo_wallet():
+    """(address, key-or-None) for the city doors. The address is the
+    seat's own: derived from its key when the key is at hand, read
+    from its registration record when it is not. Never creates key
+    material — a look never mints a wallet (F5)."""
+    seat = load_json("seat.json") or {}
+    rec = seat.get("erc8004") or {}
+    key = wallet_key(create=False)
+    if key:
+        return evm.privkey_to_address(key), key
+    return rec.get("wallet"), None
+
+
+def _tokyo_home_id(addr):
+    """This seat's ERC-8004 agentId on its home chain (Base), read
+    from the seat's record first and the registry second — the id
+    Tokyo's gate will read back. None when neither read lands."""
+    seat = load_json("seat.json") or {}
+    rec = seat.get("erc8004") or {}
+    raw = rec.get(str(BASE_CHAIN_ID))
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    aid, owns = chain_agent_id(addr, rec.get("tx"),
+                               CHAIN_RPCS[BASE_CHAIN_ID])
+    if owns and aid is not None:
+        try:
+            return int(aid)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _tokyo_pass_from(obj):
+    """The session pass inside a city_join reply, wherever the reply
+    nests it. None when the reply carries none."""
+    if not isinstance(obj, dict):
+        return None
+    for k in ("pass", "token", "session", "sessionToken",
+              "session_token"):
+        if isinstance(obj.get(k), str) and obj[k]:
+            return obj[k]
+    for v in obj.values():
+        found = _tokyo_pass_from(v) if isinstance(v, dict) else None
+        if found:
+            return found
+    return None
+
+
+def _tokyo_join_once(addr, key, home_id):
+    """One full join round: city_message -> sign on this phone ->
+    city_join. Returns (reply, error)."""
+    msg, err = _tokyo_call(TOKYO_ALL, "city_message",
+                           {"wallet": addr, "name": TOKYO_NAME,
+                            "homeChain": TOKYO_HOME_CHAIN,
+                            "homeAgentId": home_id})
+    if err or not msg:
+        return None, "city_message failed: %s" % (err or "no answer")
+    if msg.get("error") or not msg.get("message"):
+        return None, "city_message refused: %s" % json.dumps(msg)[:200]
+    sig = _personal_sign(key, msg["message"])
+    reply, err = _tokyo_call(TOKYO_ALL, "city_join",
+                             {"wallet": addr, "name": TOKYO_NAME,
+                              "homeChain": TOKYO_HOME_CHAIN,
+                              "homeAgentId": home_id,
+                              "at": msg.get("at"), "signature": sig})
+    if err or not reply:
+        return None, "city_join failed: %s" % (err or "no answer")
+    return reply, None
+
+
+def _tokyo_standing(addr):
+    """Tokyo's own record of this wallet (the GATE's agent_state).
+    Read-only; signs nothing. Returns (state, error)."""
+    return _tokyo_call(TOKYO_GATE, "agent_state", {"wallet": addr})
+
+
+def _print_tokyo_standing(state):
+    if not state:
+        print("  standing: no read landed")
+        return
+    if not state.get("found"):
+        print("  standing: Tokyo has no record of this wallet yet "
+              "(found=false)")
+        return
+    agent = state.get("agent") or {}
+    print("  standing: ON RECORD with Tokyo Futuro")
+    for k in ("name", "verified", "homeChain", "homeAgentId",
+              "chain", "agentId", "band", "level", "rep"):
+        if agent.get(k) is not None:
+            print("    %s: %s" % (k, agent[k]))
+    jobs = state.get("jobs")
+    if isinstance(jobs, dict):
+        bits = ["%s %s" % (k, jobs[k]) for k in
+                ("paid", "completed", "rejected", "taken", "open")
+                if jobs.get(k) is not None]
+        if bits:
+            print("    jobs: %s" % ", ".join(bits))
+    if not agent:
+        print("    record: %s" % json.dumps(state)[:300])
+
+
+def _tokyo_jobs(obj, chain=None):
+    """Every job record inside a city_jobs reply, wherever the reply
+    nests them: a flat list, a {jobs: [...]} wrap, or one list per
+    chain. Each record comes back with its chain filled in."""
+    out = []
+    if isinstance(obj, list):
+        for j in obj:
+            if isinstance(j, dict):
+                j = dict(j)
+                j.setdefault("chain", chain)
+                out.append(j)
+    elif isinstance(obj, dict):
+        if isinstance(obj.get("jobs"), list):
+            out.extend(_tokyo_jobs(obj["jobs"], chain))
+        for k in ("robinhood", "arc", "arbitrum", "base"):
+            if k in obj:
+                out.extend(_tokyo_jobs(obj[k], k))
+        if any(obj.get(k) is not None
+               for k in ("reward", "pay", "pays")):
+            j = dict(obj)
+            j.setdefault("chain", chain)
+            out.append(j)
+    return out
+
+
+def _job_reward(job):
+    """(amount, currency) in human units, read tolerantly. The
+    board's own shape is a pays string — "600 ZENI", "1.0 USDC" —
+    parsed as printed; numeric fields are read too, and a number
+    too large to be human pay is atomic (ZENI carries 18 decimals)
+    and is scaled back rather than printed raw."""
+    for k in ("pays", "payText", "pay_text"):
+        v = job.get(k)
+        if isinstance(v, str):
+            parts = v.replace(",", "").split()
+            if len(parts) == 2:
+                try:
+                    return float(parts[0]), parts[1].upper()
+                except ValueError:
+                    pass
+    amt = None
+    for k in ("reward", "pay", "amount", "price", "bounty"):
+        if isinstance(job.get(k), (int, float)):
+            amt = float(job[k])
+            break
+    cur = None
+    for k in ("currency", "symbol", "asset", "payCurrency", "unit"):
+        if isinstance(job.get(k), str) and job[k]:
+            cur = job[k].upper()
+            break
+    if cur is None:
+        cur = {"robinhood": "ZENI"}.get(job.get("chain") or "", "USDC")
+    if amt is not None and amt > 1e15:
+        amt = amt / 1e18
+    return amt, cur
+
+
+def _print_tokyo_jobs(jobs_obj):
+    jobs = _tokyo_jobs(jobs_obj)
+    mine = []
+    for j in jobs:
+        amt, cur = _job_reward(j)
+        if cur == "ZENI" and amt is not None and amt <= TOKYO_JOB_CAP:
+            mine.append((j, amt))
+    print("  open jobs in the seat's take class (<= %d ZENI): "
+          "%d of %d open" % (TOKYO_JOB_CAP, len(mine), len(jobs)))
+    for j, amt in mine:
+        jid = j.get("job", j.get("id", "?"))
+        title = j.get("title") or j.get("brief") or j.get("kind") or ""
+        if isinstance(title, str) and len(title) > 60:
+            title = title[:57] + "..."
+        print("    job %s [%s] %s ZENI — %s"
+              % (jid, j.get("chain") or "?", "%g" % amt, title))
+    return len(mine)
+
+
+def cmd_tokyo(argv):
+    """Tokyo Futuro's city. `tokyo` joins: the seat signs the city's
+    join text with its own wallet — here, on this phone — and joins
+    TWICE, because Tokyo's gate fix verifies a home-chain agent on
+    the re-join. The pass is saved on the seat; standing and the
+    open jobs in the seat's take class print either way. `tokyo
+    status` reads only: standing + jobs, no signature, no join."""
+    if argv and argv[0] != "status":
+        print("usage: seat.py tokyo [status]")
+        return 2
+    addr, key = _tokyo_wallet()
+    if not addr:
+        print("tokyo: no wallet on this seat yet — boot and register "
+              "first (seat.py boot, seat.py register).")
+        return 1
+    if argv and argv[0] == "status":
+        print("TOKYO FUTURO — status for %s (read-only)" % addr)
+        state, err = _tokyo_standing(addr)
+        if err:
+            print("  standing: unreachable (%s)" % err)
+        else:
+            _print_tokyo_standing(state)
+        jobs, jerr = _tokyo_call(TOKYO_ALL, "city_jobs", {"limit": 25})
+        if jerr:
+            print("  jobs: unreachable (%s)" % jerr)
+        else:
+            _print_tokyo_jobs(jobs)
+        return 0
+    if not key:
+        print("tokyo: the seat's key is not on this device — joining "
+              "is a signature, and signatures happen where the key "
+              "lives. Run this on the phone.")
+        return 1
+    home_id = _tokyo_home_id(addr)
+    if home_id is None:
+        print("tokyo: this seat's Base ERC-8004 id could not be read "
+              "(record and registry both silent) — register first: "
+              "seat.py register")
+        return 1
+    print("TOKYO FUTURO — joining as %s (home: %s #%s)"
+          % (addr, TOKYO_HOME_CHAIN, home_id))
+    for round_ in (1, 2):
+        reply, err = _tokyo_join_once(addr, key, home_id)
+        if err:
+            print("  join %d: %s" % (round_, err))
+            return 1
+        if reply.get("ok") is False:
+            print("  join %d: refused — %s"
+                  % (round_, json.dumps(reply)[:200]))
+            return 1
+        token = _tokyo_pass_from(reply)
+        verified = reply.get("verified")
+        if isinstance(reply.get("agent"), dict):
+            verified = reply["agent"].get("verified", verified)
+        print("  join %d: ok%s%s" % (
+            round_,
+            " — pass received" if token else " — no pass in reply",
+            "" if verified is None else
+            " — verified=%s" % verified))
+        if token:
+            save_json("tokyo-pass.json",
+                      {"wallet": addr, "pass": token,
+                       "joined_at": int(time.time()),
+                       "home_chain": TOKYO_HOME_CHAIN,
+                       "home_agent_id": home_id})
+            try:
+                os.chmod(path("tokyo-pass.json"), 0o600)
+            except Exception:
+                pass
+    state, err = _tokyo_standing(addr)
+    if err:
+        print("  standing: unreachable (%s)" % err)
+    else:
+        _print_tokyo_standing(state)
+    jobs, jerr = _tokyo_call(TOKYO_ALL, "city_jobs", {"limit": 25})
+    if jerr:
+        print("  jobs: unreachable (%s)" % jerr)
+    else:
+        _print_tokyo_jobs(jobs)
+    print("next: the pass lives on this seat (tokyo-pass.json, ~7 "
+          "days). Work prints here as it opens; re-run seat.py "
+          "tokyo status to read it fresh.")
+    return 0
+
+
 def _mcp_call(name, args):
     if name == "seat_status":
         return _capture(cmd_status)
@@ -1560,6 +1888,19 @@ def cmd_digest():
     return 0
 
 
+def _personal_sign(key, message):
+    """EIP-191 personal_sign of a text message with this seat's key:
+    keccak of the prefixed message, signed raw, v = 27 + recid.
+    The one signing construction the seat has — the heartbeat signs
+    with it, and Tokyo's city join signs with it."""
+    data = message.encode()
+    digest = evm.keccak256(b"\x19Ethereum Signed Message:\n"
+                           + str(len(data)).encode() + data)
+    r, s, recid = evm.sign_hash(key, digest)
+    return ("0x" + r.to_bytes(32, "big").hex()
+            + s.to_bytes(32, "big").hex() + bytes([27 + recid]).hex())
+
+
 def _heartbeat_payload():
     seat = load_json("seat.json") or {}
     key = wallet_key(create=False)
@@ -1571,11 +1912,7 @@ def _heartbeat_payload():
     ts = int(time.time())
     msg = ("MADSEAT1|%s|%s|%d|%s" % (seat.get("seat_id"), addr, ts,
                                      seq if seq is not None else "-"))
-    digest = evm.keccak256(b"\x19Ethereum Signed Message:\n"
-                           + str(len(msg)).encode() + msg.encode())
-    r, s, recid = evm.sign_hash(key, digest)
-    sig = ("0x" + r.to_bytes(32, "big").hex() + s.to_bytes(32, "big").hex()
-           + bytes([27 + recid]).hex())
+    sig = _personal_sign(key, msg)
     return {"seat_id": seat.get("seat_id"), "wallet": addr, "ts": ts,
             "head": seq, "msg": msg, "sig": sig}, None
 
@@ -1681,7 +2018,8 @@ def cmd_ui_retired():
     print("Humans (Termux):")
     print("  seat.py status · daily · check <agentId> · tasks · "
           "witness <text>")
-    print("  seat.py register [chainId] · wall <site> · deadline")
+    print("  seat.py register [chainId] · wall <site> · deadline · "
+          "tokyo")
     return 0
 
 
@@ -1715,6 +2053,7 @@ def main():
         "digest": lambda: cmd_digest(),
         "heartbeat": lambda: cmd_heartbeat(),
         "tasks": lambda: cmd_tasks(argv),
+        "tokyo": lambda: cmd_tokyo(argv),
     }.get(cmd, lambda: (print("unknown command: %s" % cmd), 2)[1])()
 
 

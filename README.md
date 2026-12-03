@@ -57,6 +57,23 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.7.5 — the seat goes to work in Tokyo
+
+`seat.py tokyo` joins Tokyo Futuro's city. The join door is the
+city's `/all` MCP endpoint: `city_message` hands the seat one text,
+the seat signs it with its own wallet — on the phone, where the key
+lives — and `city_join` returns the session pass. Tokyo's gate fix
+says a home-chain agent may land "not verified" on the first join
+and verify on the re-join, so the command joins twice in sequence
+and prints the standing either way, read back through the GATE's
+`agent_state`. The pass is saved on the seat (`tokyo-pass.json`,
+0600). `seat.py tokyo status` is the read-only half: standing plus
+the open jobs in the seat's take class (≤25 ZENI), no signature, no
+join. The signing construction is the seat's one EIP-191
+personal_sign — the same bytes the heartbeat signs with, now shared
+code. Nothing in this version signs from anywhere but the handset;
+the desk built the door and cannot walk through it.
+
 ## v0.7.4 — the seat is an agent, and agents go in GitHub
 
 The human visual is RETIRED. Four versions of tabs and pages died
