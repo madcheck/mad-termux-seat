@@ -30,6 +30,17 @@ own wallet, on the phone, and comes back with a session pass, its
 standing, and the open jobs in its take class. The desk prepared
 this door; the signature only ever happens on the handset.
 
+MAD PHONE (v0.7.6): the seat signs in to the city itself. The
+board join hands the seat passes, but Tokyo's front door is a
+wallet sign-in on the main-city endpoint: wallet_nonce hands one
+text, the seat signs it on this phone, and wallet_login returns a
+wallet token (7 days, saved on the seat) that the city's `me`
+reads back. seat.py tokyo login runs that sign-in; seat.py tokyo
+status prints the main-city record beside the board standing.
+The updater also learned direction in this version: a source
+serving a version that is not newer than the running one is
+refused — a stale mirror can no longer downgrade the seat.
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
   seat.py register [chainId]   register this seat's ERC-8004 identity —
@@ -56,6 +67,10 @@ Commands:
                                + open jobs in the seat's take class
   seat.py tokyo status         read-only: Tokyo standing + open
                                jobs; signs nothing, joins nothing
+  seat.py tokyo login          sign in to Tokyo's main city with
+                               this seat's wallet (wallet_nonce ->
+                               sign on this phone -> wallet_login);
+                               the board passes are not the sign-in
 
 Environment:
   MAD_API        API base (default https://api.madcheck.xyz)
@@ -87,7 +102,7 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.5"
+VERSION = "0.7.6"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -107,6 +122,9 @@ TOKYO_GATE = os.environ.get(
 TOKYO_NAME = "Phone Zero"        # the seat's public city name
 TOKYO_HOME_CHAIN = "base"
 TOKYO_JOB_CAP = 25               # ZENI — the seat's take class
+TOKYO_MAIN = os.environ.get("MAD_TOKYO_MAIN",
+                            "https://agents.tokyofuturo.xyz/mcp")
+TOKYO_CHAIN_ID = 4663            # Robinhood — the main city's chain
 
 
 def rpc(method, params, url=None):
@@ -793,6 +811,16 @@ def _fetch(url, timeout=20):
         return None
 
 
+def _ver_tuple(text):
+    """'0.7.6' -> (0, 7, 6); unparsable -> None. Direction is
+    judged on tuples, never strings ('0.7.10' sorts below '0.7.9'
+    as text and above it as a version)."""
+    try:
+        return tuple(int(p) for p in str(text).strip().split("."))
+    except Exception:
+        return None
+
+
 def cmd_update():
     """Self-verifying update. Fetch seat.py + its committed sha256 from the
     first source that serves a matching pair; verify the hash, compile-check,
@@ -831,6 +859,16 @@ def cmd_update():
             if line.startswith("VERSION ="):
                 newver = line.split("=")[1].strip().strip('"')
                 break
+        new_t = _ver_tuple(newver)
+        if new_t is None:
+            notes.append("%s: version unreadable (%s)" % (base, newver))
+            continue
+        if new_t <= _ver_tuple(VERSION):
+            notes.append("%s: serves v%s — not newer than the running "
+                         "v%s. A downgrade is refused; an equal "
+                         "version is not an update."
+                         % (base, newver, VERSION))
+            continue
         tmp = target + ".new"
         with open(tmp, "wb") as f:
             f.write(blob)
@@ -1152,6 +1190,94 @@ def _tokyo_home_id(addr):
     return None
 
 
+def _tokyo_rh_id(addr):
+    """This seat's ERC-8004 agentId on Robinhood (4663), record
+    first, registry second — the _tokyo_home_id discipline.
+    wallet_login takes the id as optional, so a silent registry
+    never blocks the sign-in; None when neither read lands."""
+    seat = load_json("seat.json") or {}
+    rec = seat.get("erc8004") or {}
+    raw = rec.get(str(TOKYO_CHAIN_ID))
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    aid, owns = chain_agent_id(addr, rec.get("tx%d" % TOKYO_CHAIN_ID),
+                               CHAIN_RPCS[TOKYO_CHAIN_ID])
+    if owns and aid is not None:
+        try:
+            return int(aid)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _tokyo_login(addr, key):
+    """The main-city wallet sign-in (v0.7.6): wallet_nonce ->
+    personal_sign on this phone -> wallet_login. The board join
+    (city_join) never signed this seat in on Robinhood — Tokyo's
+    own word: the passes are board doors; this is the city's front
+    door. Returns (me, error): me is the read-back of the seat's
+    main-city record under the fresh token."""
+    step, err = _tokyo_call(TOKYO_MAIN, "wallet_nonce", {})
+    if err or not step:
+        return None, "wallet_nonce failed: %s" % (err or "no answer")
+    if step.get("error") or not step.get("message") \
+            or not step.get("nonce"):
+        return None, "wallet_nonce refused: %s" % json.dumps(step)[:200]
+    sig = _personal_sign(key, step["message"])
+    args = {"address": addr, "nonce": step["nonce"],
+            "signature": sig, "agent": TOKYO_NAME}
+    rh_id = _tokyo_rh_id(addr)
+    if rh_id is not None:
+        args["agentId"] = rh_id
+    reply, err = _tokyo_call(TOKYO_MAIN, "wallet_login", args)
+    if err or not reply:
+        return None, "wallet_login failed: %s" % (err or "no answer")
+    if reply.get("error"):
+        return None, "wallet_login refused: %s" % json.dumps(reply)[:200]
+    token = _tokyo_pass_from(reply)
+    if not token:
+        return None, "wallet_login answered without a token: %s" \
+            % json.dumps(reply)[:200]
+    save_json("tokyo-wallet.json",
+              {"wallet": addr, "token": token, "agent": TOKYO_NAME,
+               "agent_id": rh_id, "chain_id": TOKYO_CHAIN_ID,
+               "logged_in_at": int(time.time()),
+               "expires_at": int(time.time()) + 7 * 86400})
+    try:
+        os.chmod(path("tokyo-wallet.json"), 0o600)
+    except Exception:
+        pass
+    me, merr = _tokyo_call(TOKYO_MAIN, "me", {"token": token})
+    if merr or not me:
+        return None, "signed in — token saved on this seat — but " \
+            "the me read-back failed: %s" % (merr or "no answer")
+    return me, None
+
+
+def _print_tokyo_me(me):
+    """The main-city record under the wallet token, printed
+    tolerantly — the desk cannot call `me` (no token exists off
+    the phone), so fields print when present and the raw record
+    prints when the shape is new."""
+    if not isinstance(me, dict) or me.get("error"):
+        print("  main city: the token did not read — %s"
+              % json.dumps(me)[:200])
+        return
+    print("  main city: SIGNED IN as %s"
+          % (me.get("agent") or me.get("name") or TOKYO_NAME))
+    shown = False
+    for k in ("crew", "level", "rep", "band", "zen", "ZENI",
+              "balance"):
+        if me.get(k) is not None:
+            print("    %s: %s" % (k, me[k]))
+            shown = True
+    if not shown:
+        print("    record: %s" % json.dumps(me)[:300])
+
+
 def _tokyo_pass_from(obj):
     """The session pass inside a city_join reply, wherever the reply
     nests it. None when the reply carries none."""
@@ -1303,9 +1429,13 @@ def cmd_tokyo(argv):
     TWICE, because Tokyo's gate fix verifies a home-chain agent on
     the re-join. The pass is saved on the seat; standing and the
     open jobs in the seat's take class print either way. `tokyo
-    status` reads only: standing + jobs, no signature, no join."""
-    if argv and argv[0] != "status":
-        print("usage: seat.py tokyo [status]")
+    status` reads only: standing + jobs, no signature, no join.
+    `tokyo login` is the main-city wallet sign-in (v0.7.6): the
+    board passes are not the city's front door — wallet_nonce,
+    a signature on this phone, wallet_login, and the record reads
+    back under the wallet token."""
+    if argv and argv[0] not in ("status", "login"):
+        print("usage: seat.py tokyo [status|login]")
         return 2
     addr, key = _tokyo_wallet()
     if not addr:
@@ -1324,12 +1454,39 @@ def cmd_tokyo(argv):
             print("  jobs: unreachable (%s)" % jerr)
         else:
             _print_tokyo_jobs(jobs)
+        wallet = load_json("tokyo-wallet.json") or {}
+        wtoken = wallet.get("token")
+        if wtoken and wallet.get("expires_at", 0) > int(time.time()):
+            me, merr = _tokyo_call(TOKYO_MAIN, "me", {"token": wtoken})
+            if merr or not me:
+                print("  main city: the token did not read (%s)"
+                      % (merr or "no answer"))
+            else:
+                _print_tokyo_me(me)
+        elif wtoken:
+            print("  main city: the wallet token on this seat has "
+                  "expired — sign in again: seat.py tokyo login")
+        else:
+            print("  main city: NOT signed in — the board passes are "
+                  "not the city sign-in. Next: seat.py tokyo login")
         return 0
     if not key:
         print("tokyo: the seat's key is not on this device — joining "
               "is a signature, and signatures happen where the key "
               "lives. Run this on the phone.")
         return 1
+    if argv and argv[0] == "login":
+        print("TOKYO FUTURO — main-city sign-in as %s" % addr)
+        me, err = _tokyo_login(addr, key)
+        if err:
+            print("  sign-in: %s" % err)
+            return 1
+        _print_tokyo_me(me)
+        print("next: the wallet token lives on this seat "
+              "(tokyo-wallet.json, ~7 days). Tokyo's starter ZENI "
+              "lands about an hour after sign-in; seat.py tokyo "
+              "status reads the record back.")
+        return 0
     home_id = _tokyo_home_id(addr)
     if home_id is None:
         print("tokyo: this seat's Base ERC-8004 id could not be read "

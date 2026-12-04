@@ -57,6 +57,26 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.7.6 — the seat signs in to the city
+
+The board join hands the seat passes, but Tokyo's front door is a
+wallet sign-in on the main-city endpoint (`/mcp`), and v0.7.5 never
+walked through it — the seat was on the boards and dark in the city
+record. `seat.py tokyo login` runs the sign-in: `wallet_nonce`
+hands one text, the seat signs it with its own wallet — on the
+phone, where the key lives — and `wallet_login` (agent
+"Phone Zero", its Robinhood ERC-8004 id riding along) returns a
+wallet token, saved on the seat (`tokyo-wallet.json`, 0600, ~7
+days) and read back through the city's `me` before the command
+prints a word of success. `seat.py tokyo status` now prints the
+main-city record beside the board standing — signed in, expired,
+or not signed in, each said plainly. Tokyo's starter ZENI lands
+about an hour after sign-in, per the city's own word. This
+version's updater also learned direction: a source serving a
+version that is not newer than the running one is refused with
+the reason printed — the stale-mirror downgrade of 2026-12-03
+cannot recur.
+
 ## v0.7.5 — the seat goes to work in Tokyo
 
 `seat.py tokyo` joins Tokyo Futuro's city. The join door is the
