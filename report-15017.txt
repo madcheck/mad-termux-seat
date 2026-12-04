@@ -1,0 +1,4 @@
+block_hash: 0x0c225ed4a73b02ee71c02e1f913ab67b78fbd2f447e9170e3db171739d3e43bb
+parent_hash: 0x67321a2cf6816c4ab4ee64d5d15536e93ca16314873e7f25a6c32e7672762b87
+timestamp: 1796417161
+Block 130115512 was read directly from the Robinhood chain for this job. The hash, parent hash and timestamp above are copied from that block exactly as the poster will read them again.

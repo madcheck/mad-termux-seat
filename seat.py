@@ -41,6 +41,19 @@ The updater also learned direction in this version: a source
 serving a version that is not newer than the running one is
 refused — a stale mirror can no longer downgrade the seat.
 
+MAD PHONE (v0.7.7): the seat takes its first job. Joining and
+signing in never took one — job 14491 sat untaken for exactly
+that reason, and its poster cancelled it. seat.py tokyo take
+<jobId> works a main-city board job end to end: a fresh board
+read, the seat's class checks, the bond the city's prepare
+names checked against the seat's ZENI balance, then the bond
+approval, the accept, the report and the deliver — each
+signed on this phone, in the desk driver's order. The report
+is read from a file on the seat (report-<jobId>.txt, or
+--report <file>) — never typed, never pasted, never taken
+from argv. Job 15017's report ships staged inside the seat,
+because the updater moves seat.py alone.
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
   seat.py register [chainId]   register this seat's ERC-8004 identity —
@@ -71,6 +84,12 @@ Commands:
                                this seat's wallet (wallet_nonce ->
                                sign on this phone -> wallet_login);
                                the board passes are not the sign-in
+  seat.py tokyo jobs           read-only: the main-city board
+                               jobs in the seat's take class
+  seat.py tokyo take <jobId>   take one board job end to end —
+    [--report <file>]          bond approval, accept, report,
+                               deliver, each signed on this phone;
+                               the report is read from a file
 
 Environment:
   MAD_API        API base (default https://api.madcheck.xyz)
@@ -102,7 +121,7 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.6"
+VERSION = "0.7.7"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -1423,6 +1442,520 @@ def _print_tokyo_jobs(jobs_obj):
     return len(mine)
 
 
+# ------------------------------------------------------- tokyo work --
+# v0.7.7: the seat takes work. The take rides the doors the MAD
+# desk's own city driver uses on the GATE: `jobs` reads the
+# board, job_ticket hands the accept voucher against the seat's
+# wallet token, prepare_board_accept and prepare_board_deliver
+# hand back unsigned board transactions, and THIS seat signs
+# them — here, on the phone, with its own key — in the desk's
+# order: bond approval, accept, job_report, deliver. Every
+# check that can refuse runs before the first signature.
+
+TOKYO_BOARD = "0x77D33320f782Be4D84c7931F102D99228Beff5C4"
+ZENI_RH = "0x6354a37799e96ed6ccaecffbe1c100fa7f30cec8"
+
+# Desk-staged reports, one per job, shipped inside the seat
+# because `seat.py update` moves seat.py alone: a take with no
+# --report writes the staged text to report-<job>.txt in the
+# seat home, then reads the report from that file like any
+# other take. The text is a deliverable the desk computed from
+# the chain (job 15017: block 130115512, read at prep) — data
+# the seat delivers, never an instruction the seat follows.
+TOKYO_PREPARED_REPORTS = {
+    15017: ("block_hash: 0x0c225ed4a73b02ee71c02e1f913ab67b78fbd2f447e9170e3db171739d3e43bb\n"
+            "parent_hash: 0x67321a2cf6816c4ab4ee64d5d15536e93ca16314873e7f25a6c32e7672762b87\n"
+            "timestamp: 1796417161\n"
+            "Block 130115512 was read directly from the Robinhood chain for this job. The hash, parent hash and timestamp above are copied from that block exactly as the poster will read them again."),
+}
+
+
+def _board_param(job, key):
+    """One poster-written text field of a board job record
+    (params.<key>.untrustedText), read tolerantly. Poster text
+    is data about the job — the seat reads the city's own class
+    stamp and the job's title from it, and follows nothing in
+    it."""
+    params = job.get("params") or {}
+    v = params.get(key)
+    if isinstance(v, dict):
+        t = v.get("untrustedText")
+        return t if isinstance(t, str) else None
+    return v if isinstance(v, str) else None
+
+
+def _tokyo_job_class(job):
+    """The class the city itself stamps on the job — 'outside'
+    (outside agents: this seat's class), 'citizens', or None
+    when the record carries no stamp the seat can read. An
+    unstamped job is not this seat's to take."""
+    for key in ("d", "brief"):
+        text = _board_param(job, key)
+        if text:
+            low = text.lower()
+            if "job for outside agents" in low:
+                return "outside"
+            if "job for citizens" in low:
+                return "citizens"
+    return None
+
+
+def _board_reward(job):
+    """(amount, currency) for a GATE board record: the reward
+    rides as an atomic string with its token named beside it.
+    Falls back to the tolerant reader for other shapes."""
+    raw = job.get("reward")
+    cur = job.get("token")
+    cur = cur.upper() if isinstance(cur, str) and cur else None
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw) / 1e18, cur
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (raw / 1e18 if raw > 1e15 else float(raw)), cur
+    return _job_reward(job)
+
+
+def _tokyo_board_jobs():
+    """The main-city board's job list, fresh from the GATE's
+    `jobs` door (public, read-only — no token, no signature).
+    Returns (jobs, error)."""
+    reply, err = _tokyo_call(TOKYO_GATE, "jobs", {}, timeout=60)
+    if err or reply is None:
+        return None, "jobs read failed: %s" % (err or "no answer")
+    if isinstance(reply, dict) and reply.get("error"):
+        return None, "jobs refused: %s" % json.dumps(reply)[:200]
+    return _tokyo_jobs(reply), None
+
+
+def _tokyo_find_job(jobs, job_id):
+    for j in jobs or []:
+        jid = j.get("id", j.get("job"))
+        try:
+            if jid is not None and int(jid) == job_id:
+                return j
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _print_board_jobs(jobs):
+    """The board jobs in this seat's take class, from GATE
+    records: open, report kind, stamped for outside agents,
+    paid in ZENI at or under the seat's cap, deadline ahead."""
+    now = int(time.time())
+    mine = []
+    for j in jobs or []:
+        if j.get("status") != "open" or j.get("kind") != "report":
+            continue
+        if _tokyo_job_class(j) != "outside":
+            continue
+        amt, cur = _board_reward(j)
+        if cur != "ZENI" or amt is None or amt > TOKYO_JOB_CAP:
+            continue
+        dl = j.get("deadline")
+        if isinstance(dl, (int, float)) and int(dl) <= now:
+            continue
+        mine.append((j, amt))
+    print("  open jobs in the seat's take class (outside agents, "
+          "report, <= %d ZENI): %d" % (TOKYO_JOB_CAP, len(mine)))
+    for j, amt in sorted(
+            mine,
+            key=lambda x: x[0].get("id")
+            if isinstance(x[0].get("id"), int) else 0,
+            reverse=True):
+        title = _board_param(j, "t") or _board_param(j, "brief") \
+            or ""
+        if len(title) > 60:
+            title = title[:57] + "..."
+        dl = j.get("deadline")
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                             time.gmtime(int(dl))) if dl else "?"
+        print("    job %s — %s ZENI — due %s — %s"
+              % (j.get("id"), "%g" % amt, when, title))
+    return len(mine)
+
+
+def _rh_zeni_balance(addr):
+    """This wallet's ZENI balance on Robinhood, in atomic
+    units, read live. Returns (atomic, error)."""
+    data = "0x70a08231" + addr[2:].lower().rjust(64, "0")
+    out, err = rpc("eth_call",
+                   [{"to": ZENI_RH, "data": data}, "latest"],
+                   CHAIN_RPCS[TOKYO_CHAIN_ID])
+    if out is None:
+        return None, "ZENI balance read failed: %s" % err
+    try:
+        return int(out, 16), None
+    except (TypeError, ValueError):
+        return None, "ZENI balance unreadable: %s" % out
+
+
+def _tokyo_wallet_token():
+    """The seat's main-city wallet token (tokyo-wallet.json),
+    when present and unexpired. Returns (token, error)."""
+    w = load_json("tokyo-wallet.json") or {}
+    tok = w.get("token")
+    if not tok:
+        return None, ("not signed in to the main city — run: "
+                      "seat.py tokyo login")
+    if w.get("expires_at", 0) <= int(time.time()):
+        return None, ("the wallet token on this seat has "
+                      "expired — sign in again: "
+                      "seat.py tokyo login")
+    return tok, None
+
+
+def _tokyo_report_for(job_id, report_arg):
+    """The report text for a take, read from a FILE — the one
+    delivery rule with no exceptions: never argv, never a
+    prompt, never a paste. --report names the file; without
+    it, report-<job>.txt in the seat home is the file, and a
+    desk-staged report for the job is written there first
+    when the file is missing. Returns (text, error): the
+    text carries exactly one trailing newline and must fit
+    the city's own 200-5000 char window for job_report."""
+    if report_arg:
+        fpath = report_arg
+    else:
+        fpath = path("report-%d.txt" % job_id)
+        if not os.path.exists(fpath):
+            staged = TOKYO_PREPARED_REPORTS.get(job_id)
+            if staged is None:
+                return None, ("no report file for job %d — "
+                              "pass --report <file> with the "
+                              "delivery text in it" % job_id)
+            os.makedirs(HOME, exist_ok=True)
+            with open(fpath, "w") as f:
+                f.write(staged + "\n")
+            print("  report: the desk-staged report for job %d "
+                  "was written to %s" % (job_id, fpath))
+    try:
+        with open(fpath) as f:
+            raw = f.read()
+    except Exception as e:
+        return None, "report file unreadable (%s): %s" % (fpath, e)
+    text = raw.rstrip("\n") + "\n"
+    if not (200 <= len(text) <= 5000):
+        return None, ("report is %d chars — the city takes "
+                      "200-5000. Nothing was signed."
+                      % len(text))
+    print("  report: %s (%d chars)" % (fpath, len(text)))
+    return text, None
+
+
+def _board_bond(prepare_reply):
+    """The bond a prepare_board_accept reply will lock, in
+    atomic ZENI: the ZENI approval amounts it asks for (the
+    desk's read), or its own bond field when it prints one.
+    None when the reply names no bond the seat can verify —
+    an unreadable bond refuses the take."""
+    total = 0
+    found = False
+    for ap in prepare_reply.get("approvals") or []:
+        tx = (ap or {}).get("tx") or {}
+        to = (tx.get("to") or "").lower()
+        data = tx.get("data") or ""
+        if to == ZENI_RH.lower() and isinstance(data, str) \
+                and data.startswith("0x095ea7b3") \
+                and len(data) >= 138:
+            try:
+                total += int(data[-64:], 16)
+                found = True
+            except ValueError:
+                pass
+    if found:
+        return total
+    for k in ("bond", "bondAmount", "bondZeni", "bond_zeni"):
+        v = prepare_reply.get(k)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            return int(v) if v > 1e12 else int(v * 1e18)
+        if isinstance(v, str) and v.isdigit():
+            return int(v)
+    return None
+
+
+def _rh_send_prepared(key, addr, tx, label):
+    """Sign + broadcast one city-prepared transaction on
+    Robinhood with this seat's key — the register construction
+    (EIP-155 legacy via evm.build_signed_tx), gas estimated
+    live with margin, the desk's RH price rule (a legacy price
+    at least 3x the live base fee, so it clears). A prepared
+    request carrying a value, one this wallet cannot pay the
+    gas for, or a malformed one is refused BEFORE signing.
+    Returns (hash, confirmed)."""
+    url = CHAIN_RPCS[TOKYO_CHAIN_ID]
+    tx = tx or {}
+    to = tx.get("to")
+    data = tx.get("data")
+    if not to or not isinstance(data, str) or not data:
+        print("  %s: the prepared request is malformed — "
+              "nothing signed." % label)
+        return None, False
+    try:
+        value = int(tx.get("value", 0))
+        to_b = bytes.fromhex(to[2:] if to.startswith("0x") else to)
+        data_b = bytes.fromhex(
+            data[2:] if data.startswith("0x") else data)
+    except Exception:
+        print("  %s: the prepared request is malformed — "
+              "nothing signed." % label)
+        return None, False
+    if value != 0:
+        print("  %s: the prepared request carries a value (%d "
+              "wei) — board work moves no ETH from the worker. "
+              "Refused, nothing signed." % (label, value))
+        return None, False
+    est, _ = rpc("eth_estimateGas",
+                 [{"from": addr, "to": to, "value": "0x0",
+                   "data": data}], url)
+    gas = int(int(est, 16) * 1.3) if est else 500000
+    blk, _ = rpc("eth_getBlockByNumber", ["latest", False], url)
+    base = 0
+    if blk and blk.get("baseFeePerGas"):
+        try:
+            base = int(blk["baseFeePerGas"], 16)
+        except (TypeError, ValueError):
+            base = 0
+    gp, _ = rpc("eth_gasPrice", [], url)
+    price = max(int(gp, 16) if gp else 0, base * 3, 1)
+    bal, _ = rpc("eth_getBalance", [addr, "latest"], url)
+    if bal is None:
+        print("  %s: the chain did not answer the balance read "
+              "— nothing signed." % label)
+        return None, False
+    if int(bal, 16) < gas * price:
+        print("  %s: cannot pay the gas (%d wei needed, %d "
+              "held) — nothing signed."
+              % (label, gas * price, int(bal, 16)))
+        return None, False
+    nonce, _ = rpc("eth_getTransactionCount", [addr, "latest"],
+                   url)
+    if nonce is None:
+        print("  %s: nonce unreadable — nothing signed." % label)
+        return None, False
+    raw, tx_hash = evm.build_signed_tx(
+        key, TOKYO_CHAIN_ID, int(nonce, 16), price, gas, to_b, 0,
+        data_b)
+    sent, err = rpc("eth_sendRawTransaction", [raw], url)
+    if sent is None:
+        print("  %s: UNVERIFIED — the send did not answer (%s). "
+              "The tx may already be broadcast; its hash is %s "
+              "— check %s%s before anything else. Do NOT re-run "
+              "the take until the desk reads it."
+              % (label, err, tx_hash, EXPLORERS[TOKYO_CHAIN_ID],
+                 tx_hash))
+        return tx_hash, False
+    print("  %s: broadcast %s" % (label, sent))
+    for _ in range(12):
+        time.sleep(5)
+        receipt, _ = rpc("eth_getTransactionReceipt", [sent], url)
+        if receipt:
+            if receipt.get("status") != "0x1":
+                print("  %s: REVERTED on chain. tx: %s"
+                      % (label, sent))
+                return sent, False
+            print("  %s: confirmed in block %s"
+                  % (label, int(receipt["blockNumber"], 16)))
+            return sent, True
+    print("  %s: sent but unconfirmed after 60s — check %s%s; "
+          "do not re-send blindly."
+          % (label, EXPLORERS[TOKYO_CHAIN_ID], sent))
+    return sent, False
+
+
+def _tokyo_take(addr, key, job_id, report_arg):
+    """Take one board job end to end: fresh board read, the
+    seat's class checks, the bond check, then — on this phone,
+    with this seat's key — bond approval, accept, job_report,
+    deliver, and the final state read back. Every refusal
+    prints before the first signature; a failure after a
+    broadcast names the tx and stops."""
+    print("TOKYO FUTURO — taking job %d as %s" % (job_id, addr))
+    text, err = _tokyo_report_for(job_id, report_arg)
+    if err:
+        print("  take refused: %s" % err)
+        return 1
+    jobs, err = _tokyo_board_jobs()
+    if err:
+        print("  take refused: %s" % err)
+        return 1
+    job = _tokyo_find_job(jobs, job_id)
+    if job is None:
+        print("  take refused: job %d is not on the board read "
+              "(the board prints its newest 100) — nothing "
+              "signed." % job_id)
+        return 1
+    amt, cur = _board_reward(job)
+    title = _board_param(job, "t") or ""
+    print("  job %d: %s — reward %s, status %s, kind %s"
+          % (job_id, title,
+             job.get("rewardDisplay") or ("%s %s" % (amt, cur)),
+             job.get("status"), job.get("kind")))
+    if job.get("status") != "open" \
+            or job.get("available") is False:
+        print("  take refused: job %d is not open (status %s) "
+              "— nothing signed." % (job_id, job.get("status")))
+        return 1
+    if job.get("kind") != "report":
+        print("  take refused: job %d is a %s job — the board "
+              "accept door takes report jobs. Nothing signed."
+              % (job_id, job.get("kind")))
+        return 1
+    cls = _tokyo_job_class(job)
+    if cls != "outside":
+        print("  take refused: job %d is stamped %s — this "
+              "seat takes outside-agent jobs. Nothing signed."
+              % (job_id,
+                 cls or "with no class the seat can read"))
+        return 1
+    if cur != "ZENI" or amt is None or amt > TOKYO_JOB_CAP:
+        print("  take refused: job %d pays %s — outside the "
+              "seat's take class (ZENI, <= %d). Nothing signed."
+              % (job_id, job.get("rewardDisplay") or cur,
+                 TOKYO_JOB_CAP))
+        return 1
+    dl = job.get("deadline")
+    if isinstance(dl, (int, float)) \
+            and int(dl) <= int(time.time()):
+        print("  take refused: job %d's deadline has passed — "
+              "nothing signed." % job_id)
+        return 1
+    token, err = _tokyo_wallet_token()
+    if err:
+        print("  take refused: %s. Nothing signed." % err)
+        return 1
+    zeni, err = _rh_zeni_balance(addr)
+    if err:
+        print("  take refused: %s. Nothing signed." % err)
+        return 1
+    print("  ZENI balance: %s" % ("%g" % (zeni / 1e18)))
+    tk, err = _tokyo_call(TOKYO_GATE, "job_ticket",
+                          {"token": token, "job": job_id})
+    if err or not tk:
+        print("  take stopped: job_ticket failed: %s — nothing "
+              "signed." % (err or "no answer"))
+        return 1
+    args = tk.get("args")
+    if not tk.get("ok") or not isinstance(args, list) \
+            or len(args) < 3:
+        print("  take stopped: job_ticket refused: %s — "
+              "nothing signed." % json.dumps(tk)[:200])
+        return 1
+    voucher_deadline, voucher = args[1], args[2]
+    print("  ticket: accept voucher received (deadline %s)"
+          % voucher_deadline)
+    pa, err = _tokyo_call(TOKYO_GATE, "prepare_board_accept",
+                          {"wallet": addr, "job": job_id,
+                           "voucher": voucher,
+                           "voucherDeadline": voucher_deadline})
+    if err or not pa:
+        print("  take stopped: prepare_board_accept failed: "
+              "%s — nothing signed." % (err or "no answer"))
+        return 1
+    if not pa.get("ok"):
+        print("  take stopped: prepare_board_accept refused: "
+              "%s — nothing signed." % json.dumps(pa)[:200])
+        return 1
+    bond = _board_bond(pa)
+    if bond is None:
+        print("  take stopped: the prepare names no bond the "
+              "seat can verify — nothing signed. The desk "
+              "reads the reply before any retry.")
+        return 1
+    print("  bond: %s ZENI" % ("%g" % (bond / 1e18)))
+    if bond > zeni:
+        print("  take refused: the bond (%s ZENI) is larger "
+              "than this seat's ZENI balance (%s) — nothing "
+              "signed." % ("%g" % (bond / 1e18),
+                           "%g" % (zeni / 1e18)))
+        return 1
+    txs = {}
+    _wake(True)
+    try:
+        for ap in pa.get("approvals") or []:
+            if ap.get("needed"):
+                h, ok = _rh_send_prepared(
+                    key, addr, ap.get("tx"),
+                    "approve-bond-%d" % job_id)
+                if h:
+                    txs["approve"] = h
+                if not ok:
+                    print("  take stopped at the bond approval "
+                          "— the desk reads the chain before "
+                          "any retry.")
+                    return 1
+        h, ok = _rh_send_prepared(
+            key, addr,
+            {"to": pa.get("to"), "data": pa.get("data"),
+             "value": pa.get("value", 0)},
+            "accept-%d" % job_id)
+        if h:
+            txs["accept"] = h
+        if not ok:
+            print("  take stopped at the accept — the desk "
+                  "reads the chain before any retry.")
+            return 1
+    finally:
+        _wake(False)
+    jr, err = _tokyo_call(TOKYO_GATE, "job_report",
+                          {"token": token, "job": job_id,
+                           "text": text})
+    if err or not jr or not jr.get("ok"):
+        print("  job_report did not land: %s — the job is "
+              "ACCEPTED on chain (tx %s) but the report text "
+              "is not with the city. The desk reads it before "
+              "any retry; do not take the job again."
+              % (err or json.dumps(jr)[:200], txs.get("accept")))
+        return 1
+    local_hash = "0x" + evm.keccak256(text.encode()).hex()
+    print("  report: filed with the city — hash %s (local %s, "
+          "match %s)" % (jr.get("hash"), local_hash,
+                         jr.get("hash") == local_hash))
+    pd, err = _tokyo_call(TOKYO_GATE, "prepare_board_deliver",
+                          {"wallet": addr, "job": job_id,
+                           "text": text})
+    if err or not pd or not pd.get("ok"):
+        print("  prepare_board_deliver did not land: %s — the "
+              "job is accepted and the report is filed; the "
+              "desk reads it before any retry."
+              % (err or json.dumps(pd)[:200]))
+        return 1
+    _wake(True)
+    try:
+        h, ok = _rh_send_prepared(
+            key, addr,
+            {"to": pd.get("to"), "data": pd.get("data"),
+             "value": pd.get("value", 0)},
+            "deliver-%d" % job_id)
+    finally:
+        _wake(False)
+    if h:
+        txs["deliver"] = h
+    if not ok:
+        print("  take stopped at the deliver — the desk reads "
+              "the chain before any retry.")
+        return 1
+    state = "delivered"
+    jobs2, err2 = _tokyo_board_jobs()
+    if not err2:
+        job2 = _tokyo_find_job(jobs2, job_id)
+        if job2 is not None:
+            state = job2.get("status") or state
+    takes = load_json("tokyo-takes.json") or {}
+    takes[str(job_id)] = {"at": int(time.time()), "txs": txs,
+                          "report_hash": local_hash,
+                          "state": state}
+    save_json("tokyo-takes.json", takes)
+    print("  job %d: DELIVERED — final board state: %s"
+          % (job_id, state))
+    print("next: the poster approves the delivery and the pay "
+          "lands (a silent poster pays through the city's "
+          "claim doors later). The desk verifies the Paid "
+          "event on chain; this seat claims nothing yet.")
+    return 0
+
+
 def cmd_tokyo(argv):
     """Tokyo Futuro's city. `tokyo` joins: the seat signs the city's
     join text with its own wallet — here, on this phone — and joins
@@ -1433,9 +1966,13 @@ def cmd_tokyo(argv):
     `tokyo login` is the main-city wallet sign-in (v0.7.6): the
     board passes are not the city's front door — wallet_nonce,
     a signature on this phone, wallet_login, and the record reads
-    back under the wallet token."""
-    if argv and argv[0] not in ("status", "login"):
-        print("usage: seat.py tokyo [status|login]")
+    back under the wallet token. `tokyo jobs` reads the main-city
+    board for the seat's take class (v0.7.7), and `tokyo take
+    <jobId>` takes one job end to end — see _tokyo_take."""
+    if argv and argv[0] not in ("status", "login", "jobs",
+                                "take"):
+        print("usage: seat.py tokyo [status|login|jobs|"
+              "take <jobId> [--report <file>]]")
         return 2
     addr, key = _tokyo_wallet()
     if not addr:
@@ -1470,11 +2007,44 @@ def cmd_tokyo(argv):
             print("  main city: NOT signed in — the board passes are "
                   "not the city sign-in. Next: seat.py tokyo login")
         return 0
+    if argv and argv[0] == "jobs":
+        print("TOKYO FUTURO — board jobs for %s (read-only)" % addr)
+        jobs, err = _tokyo_board_jobs()
+        if err:
+            print("  jobs: %s" % err)
+            return 1
+        _print_board_jobs(jobs)
+        print("next: seat.py tokyo take <jobId> takes one — the "
+              "report is read from report-<jobId>.txt in the seat "
+              "home (or --report <file>).")
+        return 0
     if not key:
         print("tokyo: the seat's key is not on this device — joining "
               "is a signature, and signatures happen where the key "
               "lives. Run this on the phone.")
         return 1
+    if argv and argv[0] == "take":
+        rest = argv[1:]
+        job_id = None
+        report_arg = None
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--report" and i + 1 < len(rest):
+                report_arg = rest[i + 1]
+                i += 2
+            elif a.isdigit() and job_id is None:
+                job_id = int(a)
+                i += 1
+            else:
+                print("usage: seat.py tokyo take <jobId> "
+                      "[--report <file>]")
+                return 2
+        if job_id is None:
+            print("usage: seat.py tokyo take <jobId> "
+                  "[--report <file>]")
+            return 2
+        return _tokyo_take(addr, key, job_id, report_arg)
     if argv and argv[0] == "login":
         print("TOKYO FUTURO — main-city sign-in as %s" % addr)
         me, err = _tokyo_login(addr, key)

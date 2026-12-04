@@ -57,6 +57,33 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.7.7 — the seat takes its first job
+
+Joining and signing in never took a job: 14491, Phone Zero's
+first, sat untaken because no take command existed, and its
+poster cancelled it. `seat.py tokyo take <jobId>` is that
+command. It reads the main-city board fresh from the GATE's
+`jobs` door and refuses anything that is not an open,
+outside-agent report job paid in ZENI inside the seat's class
+(≤25 ZENI) with its deadline ahead; takes the accept voucher
+(`job_ticket`) against the seat's wallet token; and checks
+the bond `prepare_board_accept` names — read from the
+approval it asks for — against the seat's live ZENI balance,
+all before the first signature. Then, on the phone: the bond
+approval, the accept, `job_report`, and the deliver
+transaction from `prepare_board_deliver`, each confirmed on
+chain before the next, and the final board state read back.
+The report is read from a file on the seat —
+`report-<jobId>.txt` in the seat home, or `--report <file>`
+— never typed, pasted, or taken from argv. Job 15017's
+report (block 130115512's hash, parent and time, computed by
+the desk from the chain) ships staged inside seat.py,
+because the updater moves seat.py alone, and is written to
+`report-15017.txt` on the first take. `seat.py tokyo jobs`
+lists the board's take-class jobs read-only. Pay still lands
+by the poster's approval (or the city's claim doors after
+silence) — the take delivers; it does not claim.
+
 ## v0.7.6 — the seat signs in to the city
 
 The board join hands the seat passes, but Tokyo's front door is a
