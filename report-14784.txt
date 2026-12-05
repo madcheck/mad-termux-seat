@@ -1,0 +1,4 @@
+parent_hash_of_block: 0x6e785c0e70ed7987c9a2e008936bd8086a2ab0b1de4652e2abd0f90ea9fd694e
+hash_of_previous_block: 0x6e785c0e70ed7987c9a2e008936bd8086a2ab0b1de4652e2abd0f90ea9fd694e
+linked: true
+Block 129572454 names the hash above as its parent, and block 129572453 — the block just before it — carries that same hash as its own, so the two blocks are linked exactly as the poster will read them again.

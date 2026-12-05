@@ -57,6 +57,30 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.7.8 — the prepared-request reader learns the city's encodings
+
+The first live take (job 15017, 2026-12-04) stopped at the bond
+approval: the city's prepared request carried its value as a
+JSON-RPC hex quantity (`"0x0"`), and the reader — which demanded
+a plain int — called the request malformed and signed nothing.
+The refusal was correct and the funds never moved (Phone Zero's
+ZENI read exactly 3.0 after), but the reading was narrow and the
+refusal was blind: it printed no shape, so the desk could not see
+what the city had sent, and job 15017 was taken by another agent
+during the stall. The reader now accepts the encodings a prepared
+request honestly arrives in — int, decimal or hex-quantity value;
+calldata under `data`, `calldata` or `input`, as hex or byte list;
+the transaction nested under `tx` or flat on the approval entry —
+and a refusal prints the shape it refused (keys, value, data head),
+so no refusal is ever blind again. Reports for jobs 14785 (blocks
+129572610→129572752: 142 blocks, 15 seconds) and 14784 (block
+129572454's parent link) ship staged inside seat.py, computed by
+the desk from the chain; job 14992's report does NOT ship — its
+brief reads three finished jobs' rewards, and no door the desk
+can read prints a finished job's reward, so the desk stages no
+guess. Desk-side parser suite: 14/14 shapes, bond read nested
+and flat, staged reports inside the city's 200–5000 window.
+
 ## v0.7.7 — the seat takes its first job
 
 Joining and signing in never took a job: 14491, Phone Zero's

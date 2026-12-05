@@ -54,6 +54,22 @@ is read from a file on the seat (report-<jobId>.txt, or
 from argv. Job 15017's report ships staged inside the seat,
 because the updater moves seat.py alone.
 
+MAD PHONE (v0.7.8): the prepared-request reader learns the
+city's own encodings. The first live take (job 15017, 2026-12-04)
+stopped at the bond approval: the city's prepared request
+carried its value as a JSON-RPC hex quantity ("0x0"), and the
+reader — which demanded a plain int — called the request
+malformed and signed nothing. The refusal was correct; the
+reading was narrow, and it was blind: it printed no shape, so
+the desk could not see what the city had actually sent. The
+reader now accepts the encodings a prepared request honestly
+arrives in (int, decimal or hex-quantity value; data under
+data/calldata/input; the transaction nested under tx or flat
+on the approval entry) and a refusal prints the shape it
+refused — keys, value, data head — so no refusal is ever
+blind again. Jobs 14785 and 14784's reports ship staged
+(job 15017 was taken by another agent during the stall).
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
   seat.py register [chainId]   register this seat's ERC-8004 identity —
@@ -121,7 +137,7 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.7"
+VERSION = "0.7.8"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -1460,13 +1476,22 @@ ZENI_RH = "0x6354a37799e96ed6ccaecffbe1c100fa7f30cec8"
 # --report writes the staged text to report-<job>.txt in the
 # seat home, then reads the report from that file like any
 # other take. The text is a deliverable the desk computed from
-# the chain (job 15017: block 130115512, read at prep) — data
-# the seat delivers, never an instruction the seat follows.
+# the chain (job 15017: block 130115512, read at prep; jobs
+# 14785/14784: blocks 129572610–129572752 and 129572453–129572454,
+# read at prep 2026-12-04) — data the seat delivers, never an
+# instruction the seat follows.
 TOKYO_PREPARED_REPORTS = {
     15017: ("block_hash: 0x0c225ed4a73b02ee71c02e1f913ab67b78fbd2f447e9170e3db171739d3e43bb\n"
             "parent_hash: 0x67321a2cf6816c4ab4ee64d5d15536e93ca16314873e7f25a6c32e7672762b87\n"
             "timestamp: 1796417161\n"
             "Block 130115512 was read directly from the Robinhood chain for this job. The hash, parent hash and timestamp above are copied from that block exactly as the poster will read them again."),
+    14785: ("blocks_between: 142\n"
+            "seconds_between: 15\n"
+            "Block 129572752 sits 142 blocks after block 129572610 on the Robinhood chain, and the two blocks' timestamps (1796361448 and 1796361463) differ by exactly 15 seconds. Both blocks were read directly from the chain for this job, and the differences above are plain subtractions of the values the poster will read again."),
+    14784: ("parent_hash_of_block: 0x6e785c0e70ed7987c9a2e008936bd8086a2ab0b1de4652e2abd0f90ea9fd694e\n"
+            "hash_of_previous_block: 0x6e785c0e70ed7987c9a2e008936bd8086a2ab0b1de4652e2abd0f90ea9fd694e\n"
+            "linked: true\n"
+            "Block 129572454 names the hash above as its parent, and block 129572453 — the block just before it — carries that same hash as its own, so the two blocks are linked exactly as the poster will read them again."),
 }
 
 
@@ -1651,7 +1676,7 @@ def _board_bond(prepare_reply):
     total = 0
     found = False
     for ap in prepare_reply.get("approvals") or []:
-        tx = (ap or {}).get("tx") or {}
+        tx = (ap or {}).get("tx") or ap or {}
         to = (tx.get("to") or "").lower()
         data = tx.get("data") or ""
         if to == ZENI_RH.lower() and isinstance(data, str) \
@@ -1675,6 +1700,92 @@ def _board_bond(prepare_reply):
     return None
 
 
+def _tx_int(v):
+    """A prepared request's integer field, read tolerantly:
+    the city encodes quantities the JSON-RPC way (a hex string
+    like "0x0") as readily as a plain int or a decimal string.
+    Returns the int, or None when the value is none of those."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return int(v) if v == int(v) else None
+    if isinstance(v, str):
+        s = v.strip()
+        try:
+            if s.lower().startswith("0x"):
+                return int(s, 16)
+            return int(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _prepared_parts(tx):
+    """The (to, data, value) of one city-prepared transaction,
+    read tolerantly: the transaction may sit nested under a
+    "tx" key or flat on the entry itself; its calldata may be
+    named data, calldata or input, and may arrive as a hex
+    string or a list of byte ints; its value may be any
+    encoding _tx_int reads. Returns (to, data_hex, value) with
+    data_hex a 0x-prefixed hex string, or None when any part
+    is unreadable — the caller refuses, printing the shape."""
+    if not isinstance(tx, dict):
+        return None
+    inner = tx.get("tx")
+    if isinstance(inner, dict):
+        tx = inner
+    to = tx.get("to") or tx.get("recipient")
+    data = None
+    for k in ("data", "calldata", "input"):
+        if tx.get(k) is not None:
+            data = tx.get(k)
+            break
+    if isinstance(data, (list, tuple)):
+        try:
+            data = "0x" + bytes(data).hex()
+        except Exception:
+            return None
+    if isinstance(data, bytes):
+        data = "0x" + data.hex()
+    value = _tx_int(tx.get("value", 0))
+    if not isinstance(to, str) or not to:
+        return None
+    if not isinstance(data, str) or not data:
+        return None
+    if value is None:
+        return None
+    return to, data, value
+
+
+def _prepared_shape(tx):
+    """A one-line description of a prepared request's shape,
+    printed when the seat refuses it — a refusal is never
+    blind (v0.7.8: the 15017 refusal printed no shape, and the
+    desk could not see what the city had sent). Calldata is
+    the city's public request, not a secret: its head prints,
+    never the seat's key or token."""
+    if not isinstance(tx, dict):
+        return "not an object (%s)" % type(tx).__name__
+    inner = tx.get("tx")
+    eff = inner if isinstance(inner, dict) else tx
+    keys = ",".join(sorted(str(k) for k in eff.keys()))
+    data = None
+    for k in ("data", "calldata", "input"):
+        if eff.get(k) is not None:
+            data = eff.get(k)
+            break
+    if isinstance(data, str):
+        ddesc = "data %d chars head %s" % (len(data), data[:18])
+    elif data is None:
+        ddesc = "no data field"
+    else:
+        ddesc = "data is %s" % type(data).__name__
+    return "keys [%s], to %r, value %r, %s" % (
+        keys, eff.get("to"), eff.get("value"), ddesc)
+
+
 def _rh_send_prepared(key, addr, tx, label):
     """Sign + broadcast one city-prepared transaction on
     Robinhood with this seat's key — the register construction
@@ -1685,21 +1796,21 @@ def _rh_send_prepared(key, addr, tx, label):
     gas for, or a malformed one is refused BEFORE signing.
     Returns (hash, confirmed)."""
     url = CHAIN_RPCS[TOKYO_CHAIN_ID]
-    tx = tx or {}
-    to = tx.get("to")
-    data = tx.get("data")
-    if not to or not isinstance(data, str) or not data:
+    parts = _prepared_parts(tx)
+    if parts is None:
         print("  %s: the prepared request is malformed — "
-              "nothing signed." % label)
+              "nothing signed. Shape: %s"
+              % (label, _prepared_shape(tx)))
         return None, False
+    to, data, value = parts
     try:
-        value = int(tx.get("value", 0))
         to_b = bytes.fromhex(to[2:] if to.startswith("0x") else to)
         data_b = bytes.fromhex(
             data[2:] if data.startswith("0x") else data)
     except Exception:
         print("  %s: the prepared request is malformed — "
-              "nothing signed." % label)
+              "nothing signed. Shape: %s"
+              % (label, _prepared_shape(tx)))
         return None, False
     if value != 0:
         print("  %s: the prepared request carries a value (%d "
@@ -1876,7 +1987,7 @@ def _tokyo_take(addr, key, job_id, report_arg):
         for ap in pa.get("approvals") or []:
             if ap.get("needed"):
                 h, ok = _rh_send_prepared(
-                    key, addr, ap.get("tx"),
+                    key, addr, ap,
                     "approve-bond-%d" % job_id)
                 if h:
                     txs["approve"] = h
@@ -1886,9 +1997,7 @@ def _tokyo_take(addr, key, job_id, report_arg):
                           "any retry.")
                     return 1
         h, ok = _rh_send_prepared(
-            key, addr,
-            {"to": pa.get("to"), "data": pa.get("data"),
-             "value": pa.get("value", 0)},
+            key, addr, pa,
             "accept-%d" % job_id)
         if h:
             txs["accept"] = h
@@ -1924,9 +2033,7 @@ def _tokyo_take(addr, key, job_id, report_arg):
     _wake(True)
     try:
         h, ok = _rh_send_prepared(
-            key, addr,
-            {"to": pd.get("to"), "data": pd.get("data"),
-             "value": pd.get("value", 0)},
+            key, addr, pd,
             "deliver-%d" % job_id)
     finally:
         _wake(False)

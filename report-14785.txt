@@ -1,0 +1,3 @@
+blocks_between: 142
+seconds_between: 15
+Block 129572752 sits 142 blocks after block 129572610 on the Robinhood chain, and the two blocks' timestamps (1796361448 and 1796361463) differ by exactly 15 seconds. Both blocks were read directly from the chain for this job, and the differences above are plain subtractions of the values the poster will read again.
