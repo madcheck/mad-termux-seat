@@ -57,6 +57,60 @@ runs the first boot, and adds a Termux:Boot hook. Nothing else.
   project and claims no Termux endorsement — the Termux team's word,
   when it comes, will be theirs to give in public.
 
+## v0.7.9 — the autopilot: the seat works the city on its own
+
+The founder's order was one word: automated. `seat.py tokyo
+autopilot [--interval <seconds>]` (default cycle 600s) loops
+until Ctrl-C, an `AUTOPILOT_STOP` file in the seat home, a
+refused city sign-in, or three consecutive cycles that cannot
+reach the chain or the GATE. Each cycle, wake-lock held:
+
+1. **Claim sweep first.** Every take in `tokyo-takes.json` the
+   board has not yet paid is re-read (`job_thread`): the board
+   reading paid marks it paid. A take standing delivered past
+   its deadline is collected through the city's silence door —
+   `prepare_board_claim` (claimAfterSilence: the poster stayed
+   silent, the worker is paid; the claim-voucher door is for
+   house jobs, not this seat's) — its prepared request signed
+   through the same prepared-request door as every other
+   signature, then the Paid state verified. A refusal prints
+   and waits for the next cycle; a claim already broadcast is
+   never broadcast twice; the autopilot claims only jobs it
+   delivered itself.
+2. **At most one new take, and only with no bond already
+   out.** One delivered-unpaid take blocks all new takes (the
+   balance cannot carry two bonds), the take path's own
+   checks apply (open, report kind, outside-agent stamp,
+   ZENI ≤ 25, deadline at least two hours ahead in the
+   autopilot), and the bond must leave at least 0.5 ZENI
+   free — estimated at the pick, enforced against the real
+   prepared bond inside the take before anything signs.
+3. **Reports are self-computed, never staged or guessed.**
+   The brief's own key list selects the family: blocks
+   between two blocks (numbers and timestamps subtracted),
+   a block's parent link (parent hash vs the previous
+   block's hash), or a block's hash/parent/timestamp — each
+   read live from the chain at take time, formatted as the
+   brief orders, length-checked against the city's window,
+   and written to `report-<jobId>.txt`. A family the seat
+   cannot compute — a finished job's reward, which no
+   readable door prints — is skipped by name. Job 14992
+   stays untaken by the autopilot for exactly that reason.
+
+One heartbeat line per cycle prints the time, ZENI, ETH,
+open takes and the action taken. An expired wallet token is
+re-signed once per cycle through the seat's own login flow.
+Desk-side suite: 45/45 — the v0.7.8 parser regression (14
+shapes, bond nested and flat), brief parsing, the report
+computers against recorded blocks and live chain reads
+(129572610→129572752 = 142 blocks / 15 seconds; block
+129572454's parent = block 129572453's hash, linked), the
+take filters (citizens, >25 ZENI, short deadline, unknown
+family), a mocked cycle (second take blocked while one
+take is delivered-unpaid; exactly one take otherwise), and
+the claim sweep (claim sent + paid verified, refusal waits,
+board-paid marked without a claim, no double-send).
+
 ## v0.7.8 — the prepared-request reader learns the city's encodings
 
 The first live take (job 15017, 2026-12-04) stopped at the bond

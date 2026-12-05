@@ -70,6 +70,24 @@ refused — keys, value, data head — so no refusal is ever
 blind again. Jobs 14785 and 14784's reports ship staged
 (job 15017 was taken by another agent during the stall).
 
+MAD PHONE (v0.7.9): the seat works the city on its own —
+the autopilot. The founder's order was one word: automated.
+`seat.py tokyo autopilot` loops on a cycle (600s, --interval):
+first a claim sweep over the seat's own delivered takes —
+the board reading paid marks them paid, and a take standing
+delivered past its deadline is collected through the city's
+silence door (prepare_board_claim — the poster stayed silent
+and the worker is paid; the claim-voucher door is for house
+jobs, not this seat's) — then, only with no bond already out,
+at most one new take, and only a job whose report the seat
+computes itself from the chain at take time (blocks between
+two blocks; a block's parent link; a block's hash, parent and
+time). A family it cannot compute — a finished job's reward,
+which no readable door prints — is skipped by name, never
+guessed at. One heartbeat line per cycle; the loop stops on
+Ctrl-C, a stop file, a refused sign-in, or three cycles that
+cannot reach the chain or the city.
+
 Commands:
   seat.py boot                 first boot: self-grade + identity + seat file
   seat.py register [chainId]   register this seat's ERC-8004 identity —
@@ -106,6 +124,10 @@ Commands:
     [--report <file>]          bond approval, accept, report,
                                deliver, each signed on this phone;
                                the report is read from a file
+  seat.py tokyo autopilot      work the city on a cycle: claim
+    [--interval <seconds>]     sweep, then at most one take whose
+                               report the seat computes itself;
+                               stop with Ctrl-C or AUTOPILOT_STOP
 
 Environment:
   MAD_API        API base (default https://api.madcheck.xyz)
@@ -115,6 +137,7 @@ Environment:
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -137,7 +160,7 @@ EXPLORERS = {8453: "https://basescan.org/tx/",
 REGISTRY = bytes.fromhex("8004A169FB4a3325136EB29fA0ceB6D2e539a432")
 BASE_CHAIN_ID = 8453
 REGISTER_GAS = 500000
-VERSION = "0.7.8"
+VERSION = "0.7.9"
 UPDATE_SOURCES = [
     "https://feed.toughlovesec.win/seat/",  # the desk mirror (MADxFLOW door)
     "https://raw.githubusercontent.com/madcheck/mad-termux-seat/main/",
@@ -1875,13 +1898,16 @@ def _rh_send_prepared(key, addr, tx, label):
     return sent, False
 
 
-def _tokyo_take(addr, key, job_id, report_arg):
+def _tokyo_take(addr, key, job_id, report_arg, min_free_after=0):
     """Take one board job end to end: fresh board read, the
     seat's class checks, the bond check, then — on this phone,
     with this seat's key — bond approval, accept, job_report,
     deliver, and the final state read back. Every refusal
     prints before the first signature; a failure after a
-    broadcast names the tx and stops."""
+    broadcast names the tx and stops. min_free_after (atomic
+    ZENI, the autopilot's guardrail) refuses a take whose bond
+    would leave less than that free; manual takes pass 0 and
+    behave exactly as before."""
     print("TOKYO FUTURO — taking job %d as %s" % (job_id, addr))
     text, err = _tokyo_report_for(job_id, report_arg)
     if err:
@@ -1981,6 +2007,14 @@ def _tokyo_take(addr, key, job_id, report_arg):
               "signed." % ("%g" % (bond / 1e18),
                            "%g" % (zeni / 1e18)))
         return 1
+    if min_free_after and zeni - bond < min_free_after:
+        print("  take refused: the bond (%s ZENI) would leave "
+              "%s ZENI free — the autopilot keeps %s ZENI "
+              "uncommitted. Nothing signed."
+              % ("%g" % (bond / 1e18),
+                 "%g" % ((zeni - bond) / 1e18),
+                 "%g" % (min_free_after / 1e18)))
+        return 1
     txs = {}
     _wake(True)
     try:
@@ -2052,15 +2086,528 @@ def _tokyo_take(addr, key, job_id, report_arg):
     takes = load_json("tokyo-takes.json") or {}
     takes[str(job_id)] = {"at": int(time.time()), "txs": txs,
                           "report_hash": local_hash,
-                          "state": state}
+                          "state": state,
+                          "deadline": int(dl)
+                          if isinstance(dl, (int, float)) else None}
     save_json("tokyo-takes.json", takes)
     print("  job %d: DELIVERED — final board state: %s"
           % (job_id, state))
     print("next: the poster approves the delivery and the pay "
           "lands (a silent poster pays through the city's "
           "claim doors later). The desk verifies the Paid "
-          "event on chain; this seat claims nothing yet.")
+          "event on chain; the autopilot's claim sweep "
+          "collects it when the poster stays silent.")
     return 0
+
+
+# --- the autopilot (v0.7.9) -------------------------------------
+#
+# `seat.py tokyo autopilot` runs the seat's Tokyo work on a
+# cycle: sweep its own delivered takes for pay first (claiming
+# through the city's silence door once a job's deadline has
+# passed), then — only with no bond already out — take at most
+# one new job whose report the seat computes itself from the
+# chain. The guardrails are the take path's own, tightened:
+# one bond out at a time, at least 0.5 ZENI left free after
+# the new bond, deadlines at least two hours ahead, and no
+# report family the seat cannot compute — a job it cannot
+# read, it does not take, and it never stages a guess.
+
+AUTOPILOT_MIN_FREE = int(0.5 * 1e18)  # ZENI kept free after a bond
+AUTOPILOT_MIN_DEADLINE = 2 * 3600     # seconds of deadline headroom
+AUTOPILOT_BOND_RATE = 0.05            # the rate both live takes printed
+
+
+def _rh_block(number):
+    """One Robinhood block by number, read live via the seat's
+    rpc(). Returns (block, error)."""
+    out, err = rpc("eth_getBlockByNumber",
+                   [hex(number), False],
+                   CHAIN_RPCS[TOKYO_CHAIN_ID])
+    if out is None:
+        return None, "block %d read failed: %s" % (number, err)
+    return out, None
+
+
+def _brief_text(job):
+    """The brief text a report is computed from: the params
+    field that carries the 'Report one key' line, else the
+    longest brief field the record has. Poster text is data —
+    it names what the poster will re-read; nothing in it is
+    followed as an instruction."""
+    fallback = ""
+    for k in ("d", "brief"):
+        t = _board_param(job, k)
+        if t and "Report one key" in t:
+            return t
+        if t and len(t) > len(fallback):
+            fallback = t
+    return fallback
+
+
+def _brief_keys_inputs(job):
+    """(keys, inputs) named in a job's brief: the report keys
+    from 'Report one key: value line each for ...' (the
+    trailing ', then two plain sentences' is the brief's own
+    tail, not a key) and the 'Inputs: k=v; ...' pairs. Either
+    may come back empty when the brief does not carry them."""
+    text = _brief_text(job)
+    keys = []
+    m = re.search(r"Report one key: value line each for\s+(.+?)\.",
+                  text)
+    if m:
+        for part in m.group(1).split(","):
+            p = part.strip()
+            if p.lower().startswith("and "):
+                p = p[4:].strip()
+            if not p or p.lower().startswith("then"):
+                continue
+            keys.append(p)
+    inputs = {}
+    m = re.search(r"Inputs:\s*(.+?)\.", text)
+    if m:
+        for pair in m.group(1).split(";"):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                inputs[k.strip()] = v.strip()
+    return keys, inputs
+
+
+def _compute_report(job):
+    """Self-compute a job's report from the chain, for the
+    supported families only — keyed by the exact key list the
+    brief names, in the brief's order. Returns (text, family)
+    or (None, reason): a brief whose keys match no family is
+    not computed and never guessed at (the finished-jobs'
+    rewards family stays unsupported — no readable door
+    prints a finished job's reward)."""
+    keys, inputs = _brief_keys_inputs(job)
+
+    def block_no(name):
+        try:
+            return int(inputs.get(name))
+        except (TypeError, ValueError):
+            return None
+
+    if keys == ["blocks_between", "seconds_between"]:
+        a, b = block_no("from"), block_no("to")
+        if a is None or b is None:
+            return None, "the brief's inputs name no from/to blocks"
+        ba, err = _rh_block(a)
+        if err:
+            return None, err
+        bb, err = _rh_block(b)
+        if err:
+            return None, err
+        nb = int(bb["number"], 16) - int(ba["number"], 16)
+        ns = int(bb["timestamp"], 16) - int(ba["timestamp"], 16)
+        return ("blocks_between: %d\n"
+                "seconds_between: %d\n"
+                "Block %d sits %d blocks after block %d on the "
+                "Robinhood chain, and the two blocks' timestamps "
+                "(%d and %d) differ by exactly %d seconds. Both "
+                "blocks were read directly from the chain for "
+                "this job, and the differences above are plain "
+                "subtractions of the values the poster will "
+                "read again."
+                % (nb, ns, b, nb, a, int(ba["timestamp"], 16),
+                   int(bb["timestamp"], 16), ns)), "blocks-between"
+    if keys == ["parent_hash_of_block", "hash_of_previous_block",
+                "linked"]:
+        n = block_no("block")
+        if n is None:
+            return None, "the brief's inputs name no block"
+        bn, err = _rh_block(n)
+        if err:
+            return None, err
+        bp, err = _rh_block(n - 1)
+        if err:
+            return None, err
+        parent = bn["parentHash"]
+        prev = bp["hash"]
+        linked = parent.lower() == prev.lower()
+        if linked:
+            tail = ("Block %d names the hash above as its "
+                    "parent, and block %d — the block just "
+                    "before it — carries that same hash as its "
+                    "own, so the two blocks are linked exactly "
+                    "as the poster will read them again."
+                    % (n, n - 1))
+        else:
+            tail = ("Block %d names the hash above as its "
+                    "parent, but block %d — the block just "
+                    "before it — carries a different hash as "
+                    "its own, so the two blocks are not linked; "
+                    "both hashes stand above exactly as the "
+                    "poster will read them again." % (n, n - 1))
+        return ("parent_hash_of_block: %s\n"
+                "hash_of_previous_block: %s\n"
+                "linked: %s\n%s"
+                % (parent, prev, "true" if linked else "false",
+                   tail)), "parent-link"
+    if keys == ["block_hash", "parent_hash", "timestamp"]:
+        n = block_no("block")
+        if n is None:
+            return None, "the brief's inputs name no block"
+        blk, err = _rh_block(n)
+        if err:
+            return None, err
+        return ("block_hash: %s\n"
+                "parent_hash: %s\n"
+                "timestamp: %d\n"
+                "Block %d was read directly from the Robinhood "
+                "chain for this job. The hash, parent hash and "
+                "timestamp above are copied from that block "
+                "exactly as the poster will read them again."
+                % (blk["hash"], blk["parentHash"],
+                   int(blk["timestamp"], 16), n)), "block-read"
+    if not keys:
+        return None, "the brief names no report keys the seat can read"
+    return None, ("report family not supported (keys: %s) — "
+                  "the seat computes chain reads only"
+                  % ", ".join(keys))
+
+
+def _autopilot_checks(job, now):
+    """Why the autopilot will not take this job, or None when
+    it passes: _tokyo_take's own checks (open, report kind,
+    outside-agent stamp, ZENI at or under the cap), with the
+    deadline tightened to at least two hours ahead."""
+    if job.get("status") != "open" or job.get("available") is False:
+        return "not open (status %s)" % job.get("status")
+    if job.get("kind") != "report":
+        return "a %s job, not report" % job.get("kind")
+    if _tokyo_job_class(job) != "outside":
+        return "not stamped for outside agents"
+    amt, cur = _board_reward(job)
+    if cur != "ZENI" or amt is None or amt > TOKYO_JOB_CAP:
+        return "pays %s — outside the take class" % (
+            job.get("rewardDisplay") or cur)
+    dl = job.get("deadline")
+    if not isinstance(dl, (int, float)):
+        return "no deadline the seat can read"
+    if int(dl) <= now + AUTOPILOT_MIN_DEADLINE:
+        return "deadline inside two hours"
+    return None
+
+
+def _autopilot_open_takes(takes):
+    """The seat's delivered-but-unpaid takes, [(job_id,
+    record)] sorted by job: a take counts open until the board
+    reads it paid. One bond out at a time is the autopilot's
+    first rule, and this list is where it is enforced."""
+    out = []
+    for sid, rec in (takes or {}).items():
+        if not isinstance(rec, dict) or rec.get("paid"):
+            continue
+        try:
+            out.append((int(sid), rec))
+        except (TypeError, ValueError):
+            continue
+    return sorted(out)
+
+
+def _autopilot_claim_sweep(addr, key, takes, jobs_by_id, now):
+    """The claim sweep — one pass over THIS seat's unpaid
+    takes. The board reading a job paid marks it paid. A take
+    standing delivered past its deadline is collected through
+    the city's silence door: prepare_board_claim prepares
+    claimAfterSilence (the poster stayed silent, the worker
+    is paid; the claim-voucher door is for house jobs, not
+    this seat's), and its prepared request is signed through
+    the same _rh_send_prepared door as every other signature.
+    A refusal prints and waits for the next cycle — never
+    forced, never re-delivered — and a claim already broadcast
+    is never broadcast twice. Returns (notes, changed); the
+    takes file is saved here when anything changed."""
+    notes = []
+    changed = False
+    for job_id, rec in _autopilot_open_takes(takes):
+        th, err = _tokyo_call(TOKYO_GATE, "job_thread",
+                              {"job": job_id})
+        if err or not th:
+            notes.append("job %d: status read failed (%s) — "
+                         "claim check deferred"
+                         % (job_id, err or "no answer"))
+            continue
+        status = th.get("status")
+        if status == "paid":
+            rec["paid"] = True
+            rec["state"] = "paid"
+            rec["paid_seen_at"] = now
+            changed = True
+            notes.append("job %d: PAID — the board reads paid; "
+                         "the reward and the bond are home"
+                         % job_id)
+            continue
+        if rec.get("claim_tx"):
+            notes.append("job %d: claim already broadcast (%s) "
+                         "— awaiting the board; never sent twice"
+                         % (job_id, rec["claim_tx"]))
+            continue
+        if status not in ("delivered", "accepted"):
+            notes.append("job %d: board reads %s — not a "
+                         "delivered take; no claim"
+                         % (job_id, status))
+            continue
+        if not (rec.get("txs") or {}).get("deliver"):
+            notes.append("job %d: no deliver tx on this seat's "
+                         "record — the autopilot claims only "
+                         "what it delivered" % job_id)
+            continue
+        dl = None
+        bj = jobs_by_id.get(job_id)
+        if bj is not None and isinstance(bj.get("deadline"),
+                                         (int, float)):
+            dl = int(bj["deadline"])
+        elif isinstance(rec.get("deadline"), (int, float)):
+            dl = int(rec["deadline"])
+        if dl is None and rec.get("at"):
+            # A take from before v0.7.9 carries no deadline on
+            # its record: the city's own rule — silence for 72
+            # hours after delivery — stands in as the gate,
+            # and the prepare door enforces it again on its
+            # side before anything is signed.
+            dl = int(rec["at"]) + 72 * 3600
+        if dl is None or dl > now:
+            when = (" (deadline %s)"
+                    % time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                    time.gmtime(dl))) if dl else ""
+            notes.append("job %d: delivered — the poster's "
+                         "window is still open%s; claim waits"
+                         % (job_id, when))
+            continue
+        pc, err = _tokyo_call(TOKYO_GATE, "prepare_board_claim",
+                              {"wallet": addr, "job": job_id})
+        if err or not pc:
+            notes.append("job %d: claim prepare failed (%s) — "
+                         "retry next cycle"
+                         % (job_id, err or "no answer"))
+            continue
+        if not pc.get("ok"):
+            notes.append("job %d: claim refused by the city: "
+                         "%s — retry next cycle"
+                         % (job_id, json.dumps(pc)[:200]))
+            continue
+        sent = []
+        ok_all = True
+        for ap in pc.get("approvals") or []:
+            if ap.get("needed"):
+                h, ok = _rh_send_prepared(
+                    key, addr, ap, "claim-approve-%d" % job_id)
+                if h:
+                    sent.append(h)
+                if not ok:
+                    ok_all = False
+                    break
+        h = None
+        if ok_all:
+            h, ok = _rh_send_prepared(key, addr, pc,
+                                      "claim-%d" % job_id)
+            if h:
+                sent.append(h)
+            if not ok:
+                ok_all = False
+        if not ok_all:
+            if sent:
+                rec["claim_tx"] = sent[-1]
+                changed = True
+            notes.append("job %d: claim send stopped "
+                         "(broadcast: %s) — never re-sent "
+                         "blind; the desk reads the chain"
+                         % (job_id, ", ".join(sent) or "none"))
+            continue
+        rec["claim_tx"] = h
+        changed = True
+        th2, err2 = _tokyo_call(TOKYO_GATE, "job_thread",
+                                {"job": job_id})
+        if th2 and th2.get("status") == "paid":
+            rec["paid"] = True
+            rec["state"] = "paid"
+            rec["paid_seen_at"] = now
+            notes.append("job %d: CLAIMED — claim tx %s; the "
+                         "board reads paid" % (job_id, h))
+        else:
+            rec["state"] = "claim-sent"
+            notes.append("job %d: claim broadcast (%s) — the "
+                         "board does not read paid yet; the "
+                         "sweep re-checks next cycle"
+                         % (job_id, h))
+    if changed:
+        save_json("tokyo-takes.json", takes)
+    return notes, changed
+
+
+def _autopilot_pick(jobs, now, zeni):
+    """The first board job the autopilot may take, with its
+    self-computed report — or (None, None, notes). A job that
+    passes the take checks but whose report the seat cannot
+    compute is named in the notes: skipped, never guessed at.
+    The bond estimate (the 5% both live takes printed) gates
+    the pick coarsely; the take itself re-reads the real bond
+    from the city's prepare and enforces the free-ZENI floor
+    against it before signing."""
+    notes = []
+    for job in jobs or []:
+        jid = job.get("id", job.get("job"))
+        try:
+            jid = int(jid)
+        except (TypeError, ValueError):
+            continue
+        if _autopilot_checks(job, now) is not None:
+            continue
+        amt, _cur = _board_reward(job)
+        est_bond = int(amt * 1e18 * AUTOPILOT_BOND_RATE) \
+            if amt else 0
+        if zeni is not None and zeni - est_bond < AUTOPILOT_MIN_FREE:
+            notes.append("job %d skipped — its bond (~%s ZENI) "
+                         "would leave under 0.5 ZENI free"
+                         % (jid, "%g" % (est_bond / 1e18)))
+            continue
+        text, info = _compute_report(job)
+        if text is None:
+            notes.append("job %d skipped — %s" % (jid, info))
+            continue
+        if not (200 <= len(text) + 1 <= 5000):
+            notes.append("job %d skipped — the computed report "
+                         "is %d chars, outside the city's "
+                         "200-5000 window" % (jid, len(text) + 1))
+            continue
+        return job, text, notes
+    return None, None, notes
+
+
+def _autopilot_cycle(addr, key):
+    """One autopilot cycle: balances, the claim sweep, then at
+    most one take. Returns (status, note) — "ok" when the
+    chain and the GATE answered, "unreachable" when a core
+    read failed, "fatal" when the city's sign-in refused (the
+    loop stops). Exactly one heartbeat line prints per cycle,
+    the unreachable line included."""
+    now = int(time.time())
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    _wake(True)
+    try:
+        zeni, zerr = _rh_zeni_balance(addr)
+        jobs, jerr = _tokyo_board_jobs()
+        if zerr or jerr:
+            why = zerr or jerr
+            print("autopilot %s — UNREACHABLE: %s — cycle "
+                  "skipped" % (stamp, why))
+            return "unreachable", why
+        eth = None
+        bal, _berr = rpc("eth_getBalance", [addr, "latest"],
+                         CHAIN_RPCS[TOKYO_CHAIN_ID])
+        if bal is not None:
+            try:
+                eth = int(bal, 16)
+            except (TypeError, ValueError):
+                eth = None
+        jobs_by_id = {}
+        for j in jobs or []:
+            try:
+                jobs_by_id[int(j.get("id", j.get("job")))] = j
+            except (TypeError, ValueError):
+                continue
+        takes = load_json("tokyo-takes.json") or {}
+        notes, changed = _autopilot_claim_sweep(
+            addr, key, takes, jobs_by_id, now)
+        for n in notes:
+            print("  autopilot: %s" % n)
+        if changed:
+            takes = load_json("tokyo-takes.json") or {}
+        open_takes = _autopilot_open_takes(takes)
+        if open_takes:
+            action = ("holding — job %d delivered, unpaid; no "
+                      "new take (one bond out at a time)"
+                      % open_takes[0][0])
+        else:
+            action = "no qualifying job"
+            token, terr = _tokyo_wallet_token()
+            if terr:
+                me, lerr = _tokyo_login(addr, key)
+                if lerr and "refused" in lerr:
+                    print("autopilot %s — ZENI %s, ETH %s, open "
+                          "takes 0, action: sign-in refused — "
+                          "stopping"
+                          % (stamp, "%g" % (zeni / 1e18),
+                             ("%g" % (eth / 1e18))
+                             if eth is not None else "?"))
+                    return "fatal", lerr
+                if lerr:
+                    action = ("take skipped — sign-in failed "
+                              "(%s)" % lerr)
+                else:
+                    token, terr = _tokyo_wallet_token()
+            if not terr:
+                job, text, skips = _autopilot_pick(jobs, now, zeni)
+                for s in skips:
+                    print("  autopilot: %s" % s)
+                if job is not None:
+                    jid = int(job.get("id", job.get("job")))
+                    os.makedirs(HOME, exist_ok=True)
+                    with open(path("report-%d.txt" % jid),
+                              "w") as f:
+                        f.write(text + "\n")
+                    rc = _tokyo_take(addr, key, jid, None,
+                                     min_free_after=
+                                     AUTOPILOT_MIN_FREE)
+                    action = ("took job %d" % jid) if rc == 0 \
+                        else ("take of job %d stopped — see "
+                              "above" % jid)
+        takes_now = load_json("tokyo-takes.json") or {}
+        print("autopilot %s — ZENI %s, ETH %s, open takes %d, "
+              "action: %s"
+              % (stamp, "%g" % (zeni / 1e18),
+                 ("%g" % (eth / 1e18)) if eth is not None else "?",
+                 len(_autopilot_open_takes(takes_now)), action))
+        return "ok", action
+    finally:
+        _wake(False)
+
+
+def _tokyo_autopilot(addr, key, interval):
+    """The autopilot loop: cycle, heartbeat, sleep — until
+    Ctrl-C, the AUTOPILOT_STOP file in the seat home, a
+    refused sign-in, or three consecutive cycles that cannot
+    reach the chain or the GATE."""
+    print("TOKYO FUTURO — autopilot as %s" % addr)
+    print("  cycle %ds — claim sweep first, then at most one "
+          "take; one bond out at a time; reports self-computed "
+          "only." % interval)
+    print("  stop: Ctrl-C, or create %s" % path("AUTOPILOT_STOP"))
+    fails = 0
+    try:
+        while True:
+            if os.path.exists(path("AUTOPILOT_STOP")):
+                print("autopilot: stop file present — stopping.")
+                return 0
+            status, note = _autopilot_cycle(addr, key)
+            if status == "fatal":
+                print("autopilot: stopping — %s" % note)
+                return 1
+            if status == "ok":
+                fails = 0
+            else:
+                fails += 1
+                if fails >= 3:
+                    print("autopilot: 3 consecutive cycles "
+                          "could not reach the chain/GATE — "
+                          "stopping. Last: %s" % note)
+                    return 1
+            slept = 0
+            while slept < interval:
+                if os.path.exists(path("AUTOPILOT_STOP")):
+                    print("autopilot: stop file present — "
+                          "stopping.")
+                    return 0
+                step = min(5, interval - slept)
+                time.sleep(step)
+                slept += step
+    except KeyboardInterrupt:
+        print("\nautopilot: stopped by Ctrl-C — nothing in "
+              "flight.")
+        return 0
 
 
 def cmd_tokyo(argv):
@@ -2075,11 +2622,15 @@ def cmd_tokyo(argv):
     a signature on this phone, wallet_login, and the record reads
     back under the wallet token. `tokyo jobs` reads the main-city
     board for the seat's take class (v0.7.7), and `tokyo take
-    <jobId>` takes one job end to end — see _tokyo_take."""
+    <jobId>` takes one job end to end — see _tokyo_take.
+    `tokyo autopilot` (v0.7.9) runs that work on a cycle: the
+    claim sweep over the seat's own takes, then at most one
+    new take whose report the seat computes itself."""
     if argv and argv[0] not in ("status", "login", "jobs",
-                                "take"):
+                                "take", "autopilot"):
         print("usage: seat.py tokyo [status|login|jobs|"
-              "take <jobId> [--report <file>]]")
+              "take <jobId> [--report <file>]|"
+              "autopilot [--interval <seconds>]]")
         return 2
     addr, key = _tokyo_wallet()
     if not addr:
@@ -2152,6 +2703,30 @@ def cmd_tokyo(argv):
                   "[--report <file>]")
             return 2
         return _tokyo_take(addr, key, job_id, report_arg)
+    if argv and argv[0] == "autopilot":
+        interval = 600
+        rest = argv[1:]
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--interval" and i + 1 < len(rest) \
+                    and rest[i + 1].isdigit():
+                interval = int(rest[i + 1])
+                i += 2
+            elif a.startswith("--interval=") \
+                    and a.split("=", 1)[1].isdigit():
+                interval = int(a.split("=", 1)[1])
+                i += 1
+            else:
+                print("usage: seat.py tokyo autopilot "
+                      "[--interval <seconds>]")
+                return 2
+        if interval < 60:
+            print("autopilot: the interval floor is 60s — a "
+                  "cycle is a balance read, a board read, a "
+                  "claim sweep and at most one take.")
+            return 2
+        return _tokyo_autopilot(addr, key, interval)
     if argv and argv[0] == "login":
         print("TOKYO FUTURO — main-city sign-in as %s" % addr)
         me, err = _tokyo_login(addr, key)
